@@ -914,6 +914,14 @@ export function formatMoney(n) {
   return sign + '$' + abs.toLocaleString('en-US');
 }
 
+export function formatExactMoney(n) {
+  const raw = Number(n);
+  if (!Number.isFinite(raw)) return '$0';
+  const sign = raw < 0 ? '-' : '';
+  const abs = Math.floor(Math.abs(raw));
+  return sign + '$' + abs.toLocaleString('en-US');
+}
+
 // ==================== 10.0 PROGRESSION: ASCENSION, SITE GATES, MONUMENTS & EVENTS ====================
 
 export const ASCENSION_THRESHOLD = 250_000_000; // $250M lifetime run earnings unlocks 1st Ascension

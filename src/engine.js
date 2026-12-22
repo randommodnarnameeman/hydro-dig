@@ -13,6 +13,7 @@ import {
   getShopItem,
   getItemPrice,
   formatMoney,
+  formatExactMoney,
   ASCENSION_THRESHOLD,
   ASCENSION_PERKS,
   getAscensionPerk,
@@ -1936,6 +1937,133 @@ export class HydroDigGame {
     this.saveGame();
     this.ui.syncAll(this);
     this.ui.renderShop();
+  }
+
+  _getUpgradeAllCandidates(simCash = null, simTools = null, simUpgrades = null) {
+    const cash = simCash !== null ? simCash : (this.state.cash || 0);
+    const ownedTools = simTools || this.state.ownedTools || {};
+    const upgrades = simUpgrades || this.state.upgrades || {};
+    const unlockedSites = this.state.unlockedSites || ['riverbank'];
+    const out = [];
+
+    for (const item of SHOP_ITEMS) {
+      if (item.placeable) continue;
+      if (item.category !== 'upgrades' && item.category !== 'tools') continue;
+      if (item.requiresSite && !unlockedSites.includes(item.requiresSite)) continue;
+
+      if (item.category === 'tools') {
+        const cur = ownedTools[item.toolGroup] || 1;
+        if (cur >= item.toolLevel) continue;
+        const price = Number(item.price) || 0;
+        if (price > 0 && price <= cash) {
+          out.push({ item, price, isTool: true, nextLvl: item.toolLevel });
+        }
+      } else {
+        const cur = upgrades[item.id] || 0;
+        if (cur >= item.maxLevel) continue;
+        const price = this.getEffectiveItemPrice ? this.getEffectiveItemPrice(item, cur) : getItemPrice(item, cur);
+        if (price > 0 && price <= cash) {
+          out.push({ item, price, isTool: false, nextLvl: cur + 1 });
+        }
+      }
+    }
+
+    out.sort((a, b) => a.price - b.price || (a.item.tier || 0) - (b.item.tier || 0));
+    return out;
+  }
+
+  getAffordableUpgradeAllSummary() {
+    let cash = Number(this.state?.cash) || 0;
+    const simTools = { ...(this.state?.ownedTools || {}) };
+    const simUpgrades = { ...(this.state?.upgrades || {}) };
+    let count = 0;
+    let totalCost = 0;
+    const maxSteps = 250;
+
+    for (let i = 0; i < maxSteps; i++) {
+      const cands = this._getUpgradeAllCandidates(cash, simTools, simUpgrades);
+      if (cands.length === 0) break;
+      const pick = cands[0];
+      cash = Math.round((cash - pick.price) * 100) / 100;
+      totalCost += pick.price;
+      count++;
+      if (pick.isTool) {
+        simTools[pick.item.toolGroup] = pick.nextLvl;
+      } else {
+        simUpgrades[pick.item.id] = pick.nextLvl;
+      }
+    }
+
+    return { count, totalCost };
+  }
+
+  buyAllAffordableUpgrades() {
+    this.sound.unlock();
+    let boughtCount = 0;
+    let totalSpent = 0;
+    let pipeMaterialChanged = false;
+    let lightChanged = false;
+    let vehicleChanged = false;
+    let networkDirty = false;
+    const maxSteps = 250;
+
+    for (let i = 0; i < maxSteps; i++) {
+      const cands = this._getUpgradeAllCandidates();
+      if (cands.length === 0) break;
+      const { item, price, isTool, nextLvl } = cands[0];
+
+      this.state.cash = Math.round((this.state.cash - price) * 100) / 100;
+      totalSpent += price;
+      boughtCount++;
+
+      if (isTool) {
+        this.state.ownedTools[item.toolGroup] = nextLvl;
+        this.mp?.notifyCashDelta(-price, `buy:${item.name}`);
+        this._logEconomy('buy', { item: item.name, cost: price, category: 'tool', bulk: true });
+        if (item.toolGroup === 'magnet') this.magnetEnabled = true;
+        if (item.toolGroup === 'bucket') this.bucketWater = 100;
+        lightChanged = true;
+      } else {
+        this.state.upgrades[item.id] = nextLvl;
+        this.mp?.notifyCashDelta(-price, `buy:${item.name}`);
+        this._logEconomy('buy', { item: `${item.name} Lv${nextLvl}`, cost: price, category: 'upgrade', bulk: true });
+        this._applyWorldUpgradeVisuals(item.id);
+        if (item.vehicleId) vehicleChanged = true;
+        if (item.id === 'upg_pipe_copper') pipeMaterialChanged = true;
+        networkDirty = true;
+      }
+    }
+
+    if (boughtCount === 0) {
+      this.sound.playError();
+      this.ui.toast('No affordable upgrades or tools right now!', 'error');
+      return { boughtCount: 0, totalSpent: 0 };
+    }
+
+    this._trackMetric('upgradesBought', boughtCount);
+    if (lightChanged) this._updatePlayerLight();
+    if (vehicleChanged) this._syncVehicleButton();
+    if (pipeMaterialChanged) this._rebuildPipeMaterials();
+    if (networkDirty) this._recomputeWaterNetwork();
+    this._syncHotbarAndTools();
+    this._refreshViewTool();
+    this.sound.playBuy();
+
+    const summary = `⚡ Bought ${boughtCount} upgrade${boughtCount === 1 ? '' : 's'} for ${formatExactMoney(totalSpent)}!`;
+    this.ui.toast(summary, 'gold');
+
+    this.saveGame();
+    try { this._flushEconomyBatch?.(); } catch (_) {}
+    try { this.mp?._flushAllPending?.(); } catch (_) {}
+    try {
+      if (window.ArcadeAccounts?.getToken?.() && typeof window.ArcadeAccounts.saveNow === 'function') {
+        window.ArcadeAccounts.saveNow({ gameId: 'hydro-dig', force: true }).catch(() => {});
+      }
+    } catch (_) {}
+
+    this.ui.syncAll(this);
+    this.ui.renderShop();
+    return { boughtCount, totalSpent };
   }
 
   _applyWorldUpgradeVisuals(id) {

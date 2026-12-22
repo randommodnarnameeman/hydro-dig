@@ -7,6 +7,7 @@ import {
   HOTBAR_TOOLS,
   getItemPrice,
   formatMoney,
+  formatExactMoney,
   ASCENSION_THRESHOLD,
   ASCENSION_PERKS,
   getAscensionPerkCost,
@@ -236,6 +237,8 @@ export class GameUI {
       siteBtnLabel: document.getElementById('site-btn-label'),
       vaultModal: document.getElementById('vault-modal'),
       shopCash: document.getElementById('shop-cash'),
+      btnUpgradeAll: document.getElementById('btn-upgrade-all'),
+      upgradeAllCount: document.getElementById('upgrade-all-count'),
       shopGrid: document.getElementById('shop-grid'),
       shopCount: document.getElementById('shop-count'),
       shopSearch: document.getElementById('shop-search'),
@@ -356,6 +359,9 @@ export class GameUI {
     this.els.btnContinue.addEventListener('click', () => game.continueGame());
 
     document.getElementById('btn-shop').addEventListener('click', () => this.toggleModal('shop-modal'));
+    if (this.els.btnUpgradeAll) {
+      this.els.btnUpgradeAll.addEventListener('click', () => game.buyAllAffordableUpgrades?.());
+    }
     const btnSites = document.getElementById('btn-sites');
     if (btnSites) btnSites.addEventListener('click', () => this.toggleModal('sites-modal'));
     if (this.els.btnAscend) {
@@ -797,7 +803,7 @@ export class GameUI {
     const cash = game.state.cash;
     const cashStr = formatMoney(cash);
     this._setText(this.els.cash, cashStr);
-    this._setText(this.els.shopCash, cashStr);
+    this._setText(this.els.shopCash, formatExactMoney(cash));
     this._setText(this.els.sitesCash, cashStr);
     const pLvl = Math.max(0, Math.floor(Number(game.state.prestige) || 0));
     if (this.els.prestigeBadge) {
@@ -1064,9 +1070,25 @@ export class GameUI {
     }
   }
 
+  _syncUpgradeAllButton() {
+    if (!this.els.btnUpgradeAll || !this.game) return;
+    const summary = this.game.getAffordableUpgradeAllSummary
+      ? this.game.getAffordableUpgradeAllSummary()
+      : { count: 0, totalCost: 0 };
+    this.els.btnUpgradeAll.disabled = summary.count <= 0;
+    this.els.btnUpgradeAll.classList.toggle('ready', summary.count > 0);
+    if (this.els.upgradeAllCount) {
+      this._setText(this.els.upgradeAllCount, String(summary.count));
+    }
+    this.els.btnUpgradeAll.title = summary.count > 0
+      ? `Buy ${summary.count} affordable upgrade${summary.count === 1 ? '' : 's'}/tool${summary.count === 1 ? '' : 's'} cheapest→expensive for ${formatExactMoney(summary.totalCost)}`
+      : 'No affordable upgrades or tools right now';
+  }
+
   _syncShopAffordability() {
     if (!this.game) return;
     const game = this.game;
+    this._syncUpgradeAllButton();
     this.els.shopGrid.querySelectorAll('.shop-card[data-item-id]').forEach((card) => {
       const item = SHOP_ITEMS.find((it) => it.id === card.dataset.itemId);
       const btn = card.querySelector('.buy-btn');
@@ -1079,15 +1101,15 @@ export class GameUI {
         const curLvl = game.state.ownedTools[item.toolGroup] || 0;
         maxed = curLvl >= item.toolLevel;
         price = item.price;
-        btnLabel = maxed ? '✓ Owned' : `Buy ${formatMoney(price)}`;
+        btnLabel = maxed ? '✓ Owned' : `Buy ${formatExactMoney(price)}`;
       } else if (item.placeable) {
         price = item.price;
-        btnLabel = `Buy ${formatMoney(price)}`;
+        btnLabel = `Buy ${formatExactMoney(price)}`;
       } else {
         const curLvl = game.state.upgrades[item.id] || 0;
         maxed = curLvl >= item.maxLevel;
         price = game.getEffectiveItemPrice ? game.getEffectiveItemPrice(item, curLvl) : getItemPrice(item, curLvl);
-        btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatMoney(price)}`;
+        btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatExactMoney(price)}`;
       }
 
       if (maxed) return;
@@ -1100,10 +1122,15 @@ export class GameUI {
       }
       const canAfford = game.state.cash >= price;
       const deficit = Math.max(0, Math.ceil(price - game.state.cash));
-      const buttonText = !canAfford ? `${btnLabel} (Need +${formatMoney(deficit)})` : btnLabel;
+      const buttonText = !canAfford ? `${btnLabel} (Need +${formatExactMoney(deficit)})` : btnLabel;
       btn.disabled = !canAfford;
       btn.textContent = buttonText;
-      btn.title = buttonText;
+      btn.title = `Exact cost: ${formatExactMoney(price)}`;
+      const priceEl = card.querySelector('.shop-exact-price');
+      if (priceEl) {
+        priceEl.textContent = formatExactMoney(price);
+        priceEl.title = `Exact cost: ${formatExactMoney(price)}`;
+      }
     });
   }
 
@@ -1374,6 +1401,7 @@ export class GameUI {
     this.els.shopCount.textContent = this.searchTerm
       ? `${list.length} match${list.length === 1 ? '' : 'es'} across all tabs`
       : `${list.length} item${list.length === 1 ? '' : 's'}`;
+    this._syncUpgradeAllButton();
     this.els.shopGrid.innerHTML = '';
 
     if (list.length === 0) {
@@ -1406,18 +1434,18 @@ export class GameUI {
         owned = curLvl >= item.toolLevel;
         maxed = owned;
         price = item.price;
-        btnLabel = owned ? '✓ Owned' : `Buy ${formatMoney(price)}`;
+        btnLabel = owned ? '✓ Owned' : `Buy ${formatExactMoney(price)}`;
       } else if (item.placeable) {
         const invCount = game.state.machineInventory[item.machineType] || 0;
         price = item.price;
-        btnLabel = `Buy ${formatMoney(price)}`;
+        btnLabel = `Buy ${formatExactMoney(price)}`;
         if (invCount > 0) extraMeta = `<span class="stat-chip">In Pack: ${this._escapeHtml(invCount)}</span>`;
       } else {
         const curLvl = game.state.upgrades[item.id] || 0;
         maxed = curLvl >= item.maxLevel;
         owned = curLvl > 0;
         price = game.getEffectiveItemPrice ? game.getEffectiveItemPrice(item, curLvl) : getItemPrice(item, curLvl);
-        btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatMoney(price)}`;
+        btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatExactMoney(price)}`;
         if (item.maxLevel > 1) {
           extraMeta = `<span class="stat-chip">Lv ${this._escapeHtml(curLvl)} / ${this._escapeHtml(item.maxLevel)}</span>`;
         }
@@ -1426,9 +1454,10 @@ export class GameUI {
       const siteLocked = Boolean(item.requiresSite && !(game.state.unlockedSites || ['riverbank']).includes(item.requiresSite));
       const canAfford = !siteLocked && game.state.cash >= price;
       const deficit = Math.max(0, Math.ceil(price - game.state.cash));
+      const exactPriceStr = formatExactMoney(price);
       const buttonText = siteLocked
         ? '🔒 Unlock Aether Core Caldera first'
-        : (!maxed && !canAfford ? `${btnLabel} (Need +${formatMoney(deficit)})` : btnLabel);
+        : (!maxed && !canAfford ? `${btnLabel} (Need +${formatExactMoney(deficit)})` : btnLabel);
       const categoryChip = this.searchTerm
         ? `<span class="stat-chip">${this._escapeHtml(CATEGORY_LABELS[item.category] || item.category)}</span>`
         : '';
@@ -1455,7 +1484,8 @@ export class GameUI {
         </div>
         <div class="shop-stats">${chips}</div>
         <div class="shop-card-footer">
-          <button type="button" class="buy-btn ${maxed ? 'maxed' : ''}" ${maxed || siteLocked || !canAfford ? 'disabled' : ''} title="${this._escapeHtml(buttonText)}">
+          ${maxed ? '' : `<div class="shop-exact-price-row"><span>Exact Cost</span><strong class="shop-exact-price" title="Exact cost: ${this._escapeHtml(exactPriceStr)}">${this._escapeHtml(exactPriceStr)}</strong></div>`}
+          <button type="button" class="buy-btn ${maxed ? 'maxed' : ''}" ${maxed || siteLocked || !canAfford ? 'disabled' : ''} title="${this._escapeHtml(maxed ? buttonText : `Exact cost: ${exactPriceStr}`)}">
             ${this._escapeHtml(buttonText)}
           </button>
         </div>

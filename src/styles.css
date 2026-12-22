@@ -3423,6 +3423,66 @@ body.is-touch .hydro-minimap {
   accent-color: #38d6f5;
   cursor: pointer;
 }
+
+/* ── Exact Shop Prices & Upgrade All Button (Bllz #147) ──────────────────── */
+.upgrade-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  background: rgba(120, 53, 15, 0.28);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.upgrade-all-btn.ready {
+  background: linear-gradient(135deg, #f59e0b, #eab308);
+  border-color: rgba(254, 240, 138, 0.9);
+  color: #1c1304;
+  box-shadow: 0 4px 16px rgba(245, 185, 66, 0.42);
+}
+.upgrade-all-btn.ready:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 6px 20px rgba(245, 185, 66, 0.56);
+}
+.upgrade-all-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.upgrade-all-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.28);
+  font-size: 10.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.shop-exact-price-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 5px;
+  padding: 0 2px;
+}
+.shop-exact-price {
+  color: #fde047;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
 @media (max-width: 600px) {
   .notif-drawer {
     left: 10px;
