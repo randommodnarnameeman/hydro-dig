@@ -1811,6 +1811,16 @@ export class HydroMultiplayer {
         break;
       }
 
+      case 'game_update': {
+        const nextVer = typeof msg.version === 'string' && msg.version.trim()
+          ? msg.version.trim()
+          : (typeof msg.revision === 'string' ? msg.revision.trim() : '');
+        if (nextVer && this.game?.ui?.handleServerVersion) {
+          this.game.ui.handleServerVersion(nextVer);
+        }
+        break;
+      }
+
       case 'world_reset': {
         this.clearPendingBuffers();
         this._clearWaypoints?.();

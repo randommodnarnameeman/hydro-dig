@@ -4003,8 +4003,30 @@ export class HydroDigGame {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
       const code = e.code;
+      const inTextInput = ['INPUT', 'TEXTAREA'].includes(e.target?.tagName);
+      if (code === 'Escape' && this.running && this.modalOpen) {
+        if (inTextInput) {
+          if (e.target.closest?.('#suggestions-modal')) {
+            e.preventDefault();
+            e.target.blur?.();
+            this.ui.closeAllModals();
+          }
+          return;
+        }
+        this.ui.closeAllModals();
+        this.mp?.setDrawerOpen(false);
+        return;
+      }
+      if (inTextInput) return;
+      if (code === 'ArrowLeft' && this.running && this.modalOpen) {
+        const sugModal = document.getElementById('suggestions-modal');
+        if (sugModal && !sugModal.classList.contains('hidden')) {
+          e.preventDefault();
+          this.ui.closeAllModals();
+          return;
+        }
+      }
       this.keys[code] = true;
 
       if (code === 'Space' && this.running && !this.modalOpen) {

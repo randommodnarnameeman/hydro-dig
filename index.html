@@ -100,6 +100,9 @@
         <button id="btn-compact-hud" type="button" class="hud-btn icon-only" title="Toggle Compact HUD (H)" aria-label="Toggle compact HUD" aria-pressed="false">
           ◫
         </button>
+        <button id="btn-suggestions" type="button" class="hud-btn icon-only suggest-hud-btn" title="Suggestions Box &amp; Community Board" aria-label="Open Suggestions Box">
+          💡
+        </button>
         <button id="btn-menu" type="button" class="hud-btn icon-only" title="Save / Controls / Settings" aria-label="Open game menu">
           ⚙
         </button>
@@ -169,6 +172,13 @@
       <span id="we-name" class="we-name">METEOR SHOWER</span>
       <span id="we-timer" class="we-timer">75s</span>
       <span id="we-sub" class="we-sub">Star-ores raining into your pit!</span>
+    </div>
+
+    <!-- Non-Disruptive Live Update Pipeline Banner -->
+    <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+      <span class="update-banner-text">✨ New update live!</span>
+      <button id="btn-update-refresh" type="button" class="update-btn primary">Save &amp; Refresh</button>
+      <button id="btn-update-later" type="button" class="update-btn">Later</button>
     </div>
 
     <!-- 9.7 Self 1st-person Speech Bubble (also mirrored in 3D above avatar in 3rd person) -->
@@ -390,6 +400,77 @@
             <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
             <li><kbd>N</kbd> — Live Minimap &nbsp;|&nbsp; <kbd>P</kbd> — Drop Squad Waypoint &nbsp;|&nbsp; <kbd>V</kbd> — Quick-Say &nbsp;|&nbsp; <kbd>F</kbd> — Enter/Exit Vehicle</li>
           </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- SUGGESTIONS BOX & COMMUNITY BOARD MODAL -->
+    <div id="suggestions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="suggestions-modal-title">
+      <div class="modal-backdrop" data-close="suggestions-modal" aria-hidden="true"></div>
+      <div class="modal-panel suggestions-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="suggestions-modal-title">💡 Suggestions Box</h2>
+            <p class="modal-sub">Share ideas, spot bugs, or upvote what the squad should get next — Esc or ← to close</p>
+          </div>
+          <div class="modal-header-right">
+            <button type="button" class="close-btn" data-close="suggestions-modal" aria-label="Close suggestions box">✕</button>
+          </div>
+        </div>
+
+        <div class="shop-tabs suggest-tabs" id="suggest-tabs" role="tablist" aria-label="Suggestions sections">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-suggest-tab="send">✍️ Send Idea</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-suggest-tab="board">📋 Community Board <span id="suggest-board-count" class="suggest-count-pill">0</span></button>
+        </div>
+
+        <div id="suggest-pane-send" class="suggest-pane" role="tabpanel">
+          <form id="suggest-form" class="suggest-form" novalidate>
+            <div class="suggest-field">
+              <div class="suggest-label">Category</div>
+              <div id="suggest-categories" class="suggest-cat-pills" role="radiogroup" aria-label="Idea category">
+                <button type="button" class="suggest-cat-pill active" data-cat="upgrade" role="radio" aria-checked="true">⚙ Upgrade</button>
+                <button type="button" class="suggest-cat-pill" data-cat="bug" role="radio" aria-checked="false">🐛 Bug</button>
+                <button type="button" class="suggest-cat-pill" data-cat="area" role="radio" aria-checked="false">🗺 New Area</button>
+                <button type="button" class="suggest-cat-pill" data-cat="visual" role="radio" aria-checked="false">🎨 Audio/Look</button>
+                <button type="button" class="suggest-cat-pill" data-cat="other" role="radio" aria-checked="false">✨ Other</button>
+              </div>
+            </div>
+
+            <div class="suggest-field">
+              <div class="suggest-label-row">
+                <label class="suggest-label" for="suggest-text">Your Idea</label>
+                <span id="suggest-counter" class="suggest-counter">0 / 280</span>
+              </div>
+              <textarea
+                id="suggest-text"
+                class="suggest-textarea"
+                rows="4"
+                maxlength="280"
+                placeholder="Tell us what would make Hydro Dig even cooler (e.g. a new drill, bug report, biome idea, sound tweak)..."
+              ></textarea>
+            </div>
+
+            <div class="suggest-meta-row">
+              <span id="suggest-author-preview" class="suggest-author-preview">Posting as Miner</span>
+              <button id="btn-suggest-submit" type="submit" class="hud-btn primary suggest-submit-btn">🚀 Submit Idea</button>
+            </div>
+
+            <div id="suggest-status" class="suggest-status hidden" role="status" aria-live="polite"></div>
+          </form>
+        </div>
+
+        <div id="suggest-pane-board" class="suggest-pane hidden" role="tabpanel">
+          <div class="suggest-board-toolbar">
+            <div id="suggest-status-filters" class="suggest-filter-pills" role="tablist" aria-label="Filter suggestions by status">
+              <button type="button" class="suggest-filter-pill active" data-filter="all" role="tab" aria-selected="true">All</button>
+              <button type="button" class="suggest-filter-pill" data-filter="open" role="tab" aria-selected="false">Open</button>
+              <button type="button" class="suggest-filter-pill" data-filter="in_progress" role="tab" aria-selected="false">In Progress</button>
+              <button type="button" class="suggest-filter-pill" data-filter="done" role="tab" aria-selected="false">Live!</button>
+            </div>
+            <button id="btn-suggest-refresh" type="button" class="hud-btn suggest-refresh-btn" title="Refresh community board" aria-label="Refresh suggestions">↻ Refresh</button>
+          </div>
+          <div id="suggest-board-notice" class="suggest-status hidden" role="status" aria-live="polite"></div>
+          <div id="suggest-board-list" class="suggest-board-list"></div>
         </div>
       </div>
     </div>

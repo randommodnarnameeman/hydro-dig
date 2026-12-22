@@ -70,6 +70,25 @@ const SHORT_MACHINE_LABELS = {
 };
 
 const MAX_TOASTS = 4;
+const SUGGEST_MAX_LEN = 280;
+const SUGGEST_MIN_LEN = 3;
+const VERSION_POLL_MS = 30_000;
+const VOTED_STORAGE_KEY = 'hydro_dig_votes_v1';
+
+const SUGGEST_CATEGORY_LABELS = {
+  upgrade: '⚙ Upgrade',
+  bug: '🐛 Bug',
+  area: '🗺 New Area',
+  visual: '🎨 Audio/Look',
+  audio: '🔊 Audio',
+  other: '✨ Other',
+};
+
+const SUGGEST_STATUS_LABELS = {
+  open: 'Open',
+  in_progress: 'In Progress',
+  done: 'Live!',
+};
 
 export class GameUI {
   constructor() {
@@ -89,6 +108,30 @@ export class GameUI {
     this._ascendConfirmTimer = null;
     this._resetArmed = false;
     this._ascendArmed = false;
+    // Suggestions Box state
+    this._suggestTab = 'send';
+    this._suggestCategory = 'upgrade';
+    this._suggestFilter = 'all';
+    this._suggestItems = [];
+    this._suggestLoaded = false;
+    this._suggestSubmitting = false;
+    this._suggestVotingIds = new Set();
+    this._votedIds = new Set();
+    try {
+      const rawVotes = JSON.parse(localStorage.getItem(VOTED_STORAGE_KEY) || '[]');
+      if (Array.isArray(rawVotes)) {
+        rawVotes.slice(-200).forEach((id) => {
+          if (typeof id === 'string' && id) this._votedIds.add(id);
+        });
+      }
+    } catch {}
+    // Live Update Banner state
+    this._initialVersion = null;
+    this._pendingUpdateVersion = null;
+    this._dismissedUpdateVersion = null;
+    this._versionPollTimer = null;
+    this._updatingNow = false;
+    this._onVersionVisibility = null;
     this.els = {
       cash: document.getElementById('hud-cash'),
       prestigeBadge: document.getElementById('hud-prestige'),
@@ -173,6 +216,23 @@ export class GameUI {
       camIcon: document.getElementById('cam-icon'),
       startOverlay: document.getElementById('start-overlay'),
       btnContinue: document.getElementById('btn-continue'),
+      btnSuggestions: document.getElementById('btn-suggestions'),
+      suggestionsModal: document.getElementById('suggestions-modal'),
+      suggestPaneSend: document.getElementById('suggest-pane-send'),
+      suggestPaneBoard: document.getElementById('suggest-pane-board'),
+      suggestForm: document.getElementById('suggest-form'),
+      suggestText: document.getElementById('suggest-text'),
+      suggestCounter: document.getElementById('suggest-counter'),
+      suggestAuthorPreview: document.getElementById('suggest-author-preview'),
+      btnSuggestSubmit: document.getElementById('btn-suggest-submit'),
+      suggestStatus: document.getElementById('suggest-status'),
+      suggestBoardCount: document.getElementById('suggest-board-count'),
+      suggestBoardNotice: document.getElementById('suggest-board-notice'),
+      suggestBoardList: document.getElementById('suggest-board-list'),
+      btnSuggestRefresh: document.getElementById('btn-suggest-refresh'),
+      updateBanner: document.getElementById('update-banner'),
+      btnUpdateRefresh: document.getElementById('btn-update-refresh'),
+      btnUpdateLater: document.getElementById('btn-update-later'),
     };
   }
 
@@ -244,6 +304,12 @@ export class GameUI {
       this.toast(muted ? '🔇 Sound Muted' : '🔊 Sound On', muted ? '' : 'aqua');
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.toggleModal('menu-modal'));
+    if (this.els.btnSuggestions) {
+      this.els.btnSuggestions.addEventListener('click', () => this.toggleModal('suggestions-modal'));
+    }
+    this._bindSuggestionsUI();
+    this._bindUpdateBanner();
+    this._startVersionPolling();
 
     // Vault buttons
     this.els.btnVaultSell.addEventListener('click', () => {
@@ -485,12 +551,16 @@ export class GameUI {
     if (id === 'ascend-modal') this.syncAscendUI(this.game);
     if (id === 'vault-modal') this.renderVault();
     if (id === 'menu-modal') this.syncGfxUI(this.game);
+    if (id === 'suggestions-modal') this._onOpenSuggestionsModal();
     this._updateModalFlag();
 
+    const isTouch = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth <= 768);
     const focusTarget =
       id === 'shop-modal'
         ? el.querySelector('#shop-tabs .tab-btn.active') || el.querySelector('.close-btn')
-        : el.querySelector('.close-btn');
+        : id === 'suggestions-modal' && this._suggestTab === 'send' && !isTouch
+          ? this.els.suggestText || el.querySelector('.close-btn')
+          : el.querySelector('.close-btn');
     if (focusTarget && typeof focusTarget.focus === 'function') {
       focusTarget.focus();
     }
@@ -1402,5 +1472,437 @@ export class GameUI {
       <div class="stat-row"><span>Machine Speed Mult</span><b>${this._escapeHtml(game.getSpeedMultiplier().toFixed(2))}×</b></div>
       <div class="stat-row"><span>Max Dig Depth</span><b>${this._escapeHtml(game.getMaxDigDepth())} layers</b></div>
     `;
+  }
+
+  // ── Suggestions Box & Community Board ────────────────────────────────────
+  _bindSuggestionsUI() {
+    if (!this.els.suggestionsModal) return;
+
+    document.querySelectorAll('#suggest-tabs .tab-btn[data-suggest-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => this._switchSuggestTab(btn.dataset.suggestTab));
+    });
+
+    document.querySelectorAll('#suggest-categories .suggest-cat-pill[data-cat]').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        this._suggestCategory = pill.dataset.cat || 'other';
+        document.querySelectorAll('#suggest-categories .suggest-cat-pill').forEach((p) => {
+          const active = p === pill;
+          p.classList.toggle('active', active);
+          p.setAttribute('aria-checked', String(active));
+        });
+      });
+    });
+
+    document.querySelectorAll('#suggest-status-filters .suggest-filter-pill[data-filter]').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        this._suggestFilter = pill.dataset.filter || 'all';
+        document.querySelectorAll('#suggest-status-filters .suggest-filter-pill').forEach((p) => {
+          const active = p === pill;
+          p.classList.toggle('active', active);
+          p.setAttribute('aria-selected', String(active));
+        });
+        this.loadSuggestions({ showLoading: true });
+      });
+    });
+
+    if (this.els.suggestText) {
+      this.els.suggestText.addEventListener('input', () => this._syncSuggestCounter());
+      this._syncSuggestCounter();
+    }
+
+    if (this.els.suggestForm) {
+      this.els.suggestForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this._submitSuggestion();
+      });
+    }
+
+    if (this.els.btnSuggestRefresh) {
+      this.els.btnSuggestRefresh.addEventListener('click', () => {
+        this.loadSuggestions({ showLoading: true });
+      });
+    }
+  }
+
+  _onOpenSuggestionsModal() {
+    this._syncSuggestAuthorPreview();
+    this._syncSuggestCounter();
+    if (!this._suggestLoaded) {
+      this.loadSuggestions({ showLoading: false });
+    } else if (this._suggestTab === 'board') {
+      this.loadSuggestions({ showLoading: false });
+    }
+  }
+
+  _switchSuggestTab(tab) {
+    this._suggestTab = tab === 'board' ? 'board' : 'send';
+    document.querySelectorAll('#suggest-tabs .tab-btn[data-suggest-tab]').forEach((btn) => {
+      const active = btn.dataset.suggestTab === this._suggestTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    if (this.els.suggestPaneSend) this.els.suggestPaneSend.classList.toggle('hidden', this._suggestTab !== 'send');
+    if (this.els.suggestPaneBoard) this.els.suggestPaneBoard.classList.toggle('hidden', this._suggestTab !== 'board');
+    if (this._suggestTab === 'board') {
+      this.loadSuggestions({ showLoading: !this._suggestLoaded });
+    }
+  }
+
+  _syncSuggestCounter() {
+    if (!this.els.suggestText || !this.els.suggestCounter) return;
+    const len = this.els.suggestText.value.length;
+    this.els.suggestCounter.textContent = `${len} / ${SUGGEST_MAX_LEN}`;
+    this.els.suggestCounter.classList.toggle('warn', len > SUGGEST_MAX_LEN - 20);
+  }
+
+  _getSuggestIdentity() {
+    const game = this.game;
+    const author = String(game?.mp?.name || 'Miner').trim().slice(0, 32) || 'Miner';
+    const color = this._safeHexColor(game?.mp?.color || '#38d6f5');
+    const site = game?.getCurrentSite?.();
+    const siteId = String(site?.id || game?.state?.currentSite || 'riverbank').slice(0, 32);
+    const siteLabel = site?.short || site?.name || siteId;
+    return { author, color, siteId, siteLabel };
+  }
+
+  _syncSuggestAuthorPreview() {
+    if (!this.els.suggestAuthorPreview) return;
+    const { author, color, siteLabel } = this._getSuggestIdentity();
+    this.els.suggestAuthorPreview.innerHTML =
+      `<span class="suggest-author-dot" style="background:${this._safeHexColor(color)}" aria-hidden="true"></span>` +
+      `Posting as <strong>${this._escapeHtml(author)}</strong> • ${this._escapeHtml(siteLabel)}`;
+  }
+
+  _setSuggestNotice(el, message, tone = 'info') {
+    if (!el) return;
+    if (!message) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      el.className = 'suggest-status hidden';
+      return;
+    }
+    el.className = `suggest-status ${tone}`;
+    el.textContent = String(message);
+  }
+
+  async _submitSuggestion() {
+    if (this._suggestSubmitting || !this.els.suggestText) return;
+    const text = this.els.suggestText.value.trim();
+    if (text.length < SUGGEST_MIN_LEN) {
+      this._setSuggestNotice(this.els.suggestStatus, `Write at least ${SUGGEST_MIN_LEN} characters so we know what you mean!`, 'warn');
+      this.els.suggestText.focus();
+      return;
+    }
+    if (text.length > SUGGEST_MAX_LEN) {
+      this._setSuggestNotice(this.els.suggestStatus, `Keep ideas under ${SUGGEST_MAX_LEN} characters.`, 'warn');
+      return;
+    }
+
+    const { author, color, siteId } = this._getSuggestIdentity();
+    const category = this._suggestCategory || 'other';
+    this._suggestSubmitting = true;
+    if (this.els.btnSuggestSubmit) {
+      this.els.btnSuggestSubmit.disabled = true;
+      this.els.btnSuggestSubmit.textContent = '⏳ Sending...';
+    }
+    this._setSuggestNotice(this.els.suggestStatus, '', 'info');
+
+    try {
+      const res = await fetch('/api/hydro/suggestions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, category, author, color, siteId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        const errMsg = res.status === 429
+          ? 'Whoa, slow down! Too many ideas sent this minute — try again shortly.'
+          : (data?.message || data?.error || `Could not send idea (HTTP ${res.status}).`);
+        this._setSuggestNotice(this.els.suggestStatus, errMsg, 'error');
+        return;
+      }
+
+      this.els.suggestText.value = '';
+      this._syncSuggestCounter();
+      if (data.suggestion && typeof data.suggestion === 'object') {
+        this._suggestItems = [data.suggestion, ...this._suggestItems.filter((it) => it.id !== data.suggestion.id)];
+        this._suggestLoaded = true;
+        this._updateSuggestCountBadge();
+      }
+      this._setSuggestNotice(this.els.suggestStatus, '💡 Idea sent! Thanks for helping shape Hydro Dig.', 'success');
+      this.toast('💡 Idea added to the Suggestions Board!', 'aqua');
+      this._switchSuggestTab('board');
+      this.renderSuggestions();
+    } catch (_) {
+      this._setSuggestNotice(
+        this.els.suggestStatus,
+        'Offline — could not reach the suggestions server right now. Try again once connected!',
+        'warn'
+      );
+    } finally {
+      this._suggestSubmitting = false;
+      if (this.els.btnSuggestSubmit) {
+        this.els.btnSuggestSubmit.disabled = false;
+        this.els.btnSuggestSubmit.textContent = '🚀 Submit Idea';
+      }
+    }
+  }
+
+  _updateSuggestCountBadge() {
+    if (!this.els.suggestBoardCount) return;
+    const count = Array.isArray(this._suggestItems) ? this._suggestItems.length : 0;
+    this._setText(this.els.suggestBoardCount, String(count));
+  }
+
+  async loadSuggestions({ showLoading = false } = {}) {
+    if (!this.els.suggestBoardList) return;
+    if (showLoading) {
+      this._setSuggestNotice(this.els.suggestBoardNotice, 'Loading community ideas...', 'info');
+    }
+    const statusParam = encodeURIComponent(this._suggestFilter || 'all');
+    try {
+      const res = await fetch(`/api/hydro/suggestions?status=${statusParam}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !Array.isArray(data.suggestions)) {
+        this._setSuggestNotice(
+          this.els.suggestBoardNotice,
+          data?.message || data?.error || 'Could not load the community board right now.',
+          'warn'
+        );
+        if (!this._suggestLoaded) this.renderSuggestions();
+        return;
+      }
+      this._suggestItems = data.suggestions;
+      this._suggestLoaded = true;
+      this._setSuggestNotice(this.els.suggestBoardNotice, '', 'info');
+      this._updateSuggestCountBadge();
+      this.renderSuggestions();
+    } catch (_) {
+      this._setSuggestNotice(
+        this.els.suggestBoardNotice,
+        'Offline — Community Board is unavailable while disconnected. You can keep digging!',
+        'warn'
+      );
+      if (!this._suggestLoaded) this.renderSuggestions();
+    }
+  }
+
+  _formatRelativeTime(ts) {
+    const ms = Number(ts);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return 'just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 30) return `${diffDay}d ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  renderSuggestions() {
+    if (!this.els.suggestBoardList) return;
+    const list = this.els.suggestBoardList;
+    list.innerHTML = '';
+
+    const items = Array.isArray(this._suggestItems) ? this._suggestItems : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'suggest-empty';
+      empty.textContent = this._suggestFilter === 'all'
+        ? 'No ideas yet — be the first to drop one in Send Idea!'
+        : `No ${SUGGEST_STATUS_LABELS[this._suggestFilter] || ''} ideas right now.`;
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const s of items) {
+      const id = String(s.id || '');
+      const statusKey = SUGGEST_STATUS_LABELS[s.status] ? s.status : 'open';
+      const statusLabel = SUGGEST_STATUS_LABELS[statusKey];
+      const catLabel = SUGGEST_CATEGORY_LABELS[s.category] || SUGGEST_CATEGORY_LABELS.other;
+      const author = s.author || 'Miner';
+      const color = this._safeHexColor(s.color || '#38d6f5');
+      const siteDef = s.siteId ? getDigSite(s.siteId) : null;
+      const siteLabel = siteDef?.short || s.siteId || '';
+      const relTime = this._formatRelativeTime(s.createdAt);
+      const votes = Math.max(0, Math.floor(Number(s.votes) || 0));
+      const voted = this._votedIds.has(id);
+      const voting = this._suggestVotingIds.has(id);
+
+      const card = document.createElement('article');
+      card.className = `suggest-card status-${this._escapeHtml(statusKey)}`;
+      card.dataset.suggestId = id;
+
+      const noteHtml = s.note
+        ? `<div class="suggest-dev-note"><span class="dev-note-tag">DEV</span> ${this._escapeHtml(s.note)}</div>`
+        : '';
+
+      card.innerHTML = `
+        <button type="button" class="suggest-vote-btn ${voted ? 'voted' : ''}" ${voting || !id ? 'disabled' : ''} aria-label="Upvote idea (${this._escapeHtml(votes)} votes)" title="Upvote this idea">
+          <span class="vote-arrow" aria-hidden="true">▲</span>
+          <span class="vote-count">${this._escapeHtml(votes)}</span>
+        </button>
+        <div class="suggest-card-body">
+          <div class="suggest-card-head">
+            <span class="suggest-status-pill ${this._escapeHtml(statusKey)}">${this._escapeHtml(statusLabel)}</span>
+            <span class="suggest-cat-badge">${this._escapeHtml(catLabel)}</span>
+            ${siteLabel ? `<span class="suggest-site-badge">${this._escapeHtml(siteLabel)}</span>` : ''}
+            ${relTime ? `<span class="suggest-time">${this._escapeHtml(relTime)}</span>` : ''}
+          </div>
+          <p class="suggest-text">${this._escapeHtml(s.text || '')}</p>
+          <div class="suggest-author-line">
+            <span class="suggest-author-dot" style="background:${color}" aria-hidden="true"></span>
+            <span>${this._escapeHtml(author)}</span>
+          </div>
+          ${noteHtml}
+        </div>
+      `;
+
+      const voteBtn = card.querySelector('.suggest-vote-btn');
+      if (voteBtn && id) {
+        voteBtn.addEventListener('click', () => this._upvoteSuggestion(id, voteBtn));
+      }
+      list.appendChild(card);
+    }
+  }
+
+  async _upvoteSuggestion(id, btnEl) {
+    if (!id || this._suggestVotingIds.has(id)) return;
+    this._suggestVotingIds.add(id);
+    if (btnEl) btnEl.disabled = true;
+
+    try {
+      const res = await fetch(`/api/hydro/suggestions/${encodeURIComponent(id)}/vote`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        const msg = res.status === 429
+          ? 'Vote limit reached — wait a moment before upvoting again!'
+          : (data?.message || data?.error || 'Could not record vote.');
+        this.toast(msg, 'warn');
+        return;
+      }
+      const nextVotes = Math.max(0, Math.floor(Number(data.votes) || 0));
+      const item = this._suggestItems.find((it) => String(it.id) === String(id));
+      if (item) item.votes = nextVotes;
+      this._votedIds.add(String(id));
+      try {
+        localStorage.setItem(VOTED_STORAGE_KEY, JSON.stringify(Array.from(this._votedIds).slice(-200)));
+      } catch {}
+      if (btnEl) {
+        btnEl.classList.add('voted');
+        const cntEl = btnEl.querySelector('.vote-count');
+        if (cntEl) cntEl.textContent = String(nextVotes);
+        btnEl.setAttribute('aria-label', `Upvote idea (${nextVotes} votes)`);
+      }
+    } catch (_) {
+      this.toast('Offline — could not send upvote right now.', 'warn');
+    } finally {
+      this._suggestVotingIds.delete(id);
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  // ── Non-Disruptive Live Update Pipeline Banner ───────────────────────────
+  _bindUpdateBanner() {
+    if (this.els.btnUpdateRefresh) {
+      this.els.btnUpdateRefresh.addEventListener('click', () => this._saveAndRefreshForUpdate());
+    }
+    if (this.els.btnUpdateLater) {
+      this.els.btnUpdateLater.addEventListener('click', () => {
+        if (this._pendingUpdateVersion) {
+          this._dismissedUpdateVersion = this._pendingUpdateVersion;
+        }
+        this.els.updateBanner?.classList.add('hidden');
+      });
+    }
+  }
+
+  _startVersionPolling() {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    if (this._versionPollTimer) clearInterval(this._versionPollTimer);
+    this._checkServerVersion();
+    this._versionPollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        this._checkServerVersion();
+      }
+    }, VERSION_POLL_MS);
+
+    if (!this._onVersionVisibility) {
+      this._onVersionVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          this._checkServerVersion();
+        }
+      };
+      document.addEventListener('visibilitychange', this._onVersionVisibility);
+    }
+  }
+
+  async _checkServerVersion() {
+    try {
+      const res = await fetch('/api/hydro/version', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.ok && typeof data.version === 'string' && data.version.trim()) {
+        this.handleServerVersion(data.version.trim());
+      }
+    } catch (_) {
+      // Silent offline fallback — never interrupt gameplay
+    }
+  }
+
+  handleServerVersion(version) {
+    const clean = String(version ?? '').trim();
+    if (!clean) return;
+    if (!this._initialVersion) {
+      this._initialVersion = clean;
+      return;
+    }
+    if (clean === this._initialVersion) return;
+    this._pendingUpdateVersion = clean;
+    if (this._dismissedUpdateVersion === clean) return;
+    if (this.els.updateBanner) {
+      this.els.updateBanner.classList.remove('hidden');
+    }
+  }
+
+  async _saveAndRefreshForUpdate() {
+    if (this._updatingNow) return;
+    this._updatingNow = true;
+    const btn = this.els.btnUpdateRefresh;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Saving...';
+    }
+    if (this.els.btnUpdateLater) this.els.btnUpdateLater.disabled = true;
+
+    const tasks = [];
+    try {
+      this.game?.saveGame?.();
+    } catch (_) {}
+    try {
+      this.game?._flushEconomyBatch?.();
+    } catch (_) {}
+    try {
+      this.game?.mp?._flushAllPending?.();
+    } catch (_) {}
+    try {
+      if (window.ArcadeAccounts?.getToken?.() && typeof window.ArcadeAccounts.saveNow === 'function') {
+        tasks.push(
+          Promise.resolve(
+            window.ArcadeAccounts.saveNow({ gameId: 'hydro-dig', force: true })
+          ).catch(() => {})
+        );
+      }
+    } catch (_) {}
+
+    await Promise.race([
+      Promise.allSettled(tasks).then(() => new Promise((r) => setTimeout(r, 180))),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
+    window.location.reload();
   }
 }
