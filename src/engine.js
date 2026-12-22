@@ -134,6 +134,8 @@ export class HydroDigGame {
     this.dragDist = 0;
     this.hasLastMouse = false;
     this.lastMouse = { x: 0, y: 0 };
+    this._cursorX = null;
+    this._cursorInCanvas = false;
     this.pointerLocked = false;
     this._wheelAccum = 0;
     this._wheelLastTime = 0;
@@ -1236,8 +1238,13 @@ export class HydroDigGame {
 
   setModalOpen(open) {
     this.modalOpen = open;
-    if (open && document.pointerLockElement === this.canvas) {
-      document.exitPointerLock();
+    if (open) {
+      this._cursorX = null;
+      this._cursorInCanvas = false;
+      this.hasLastMouse = false;
+      if (document.pointerLockElement === this.canvas) {
+        document.exitPointerLock();
+      }
     }
   }
 
@@ -4046,6 +4053,12 @@ export class HydroDigGame {
 
       if (!this.running) return;
 
+      if (code === 'F1' || e.key === '?' || (code === 'Slash' && e.shiftKey)) {
+        e.preventDefault();
+        this.ui.toggleModal('controls-modal');
+        return;
+      }
+
       if (code === 'KeyB') {
         e.preventDefault();
         this.ui.toggleModal('shop-modal');
@@ -4125,6 +4138,16 @@ export class HydroDigGame {
 
     this.canvas.addEventListener('mouseleave', () => {
       this.hasLastMouse = false;
+      this._cursorInCanvas = false;
+      this._cursorX = null;
+    });
+
+    window.addEventListener('blur', () => {
+      this.hasLastMouse = false;
+      this._cursorInCanvas = false;
+      this._cursorX = null;
+      this.mouseDown = false;
+      this.rightMouseDown = false;
     });
 
     window.addEventListener('mouseup', (e) => {
@@ -4140,29 +4163,77 @@ export class HydroDigGame {
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.canvas;
       this.hasLastMouse = false;
+      if (this.pointerLocked) {
+        this._cursorX = null;
+        this._cursorInCanvas = false;
+      }
     });
 
-    this.canvas.addEventListener('mousemove', (e) => {
+    // Listen on window so laptop trackpad swipes hitting the right edge or HUD don't drop turn events
+    window.addEventListener('mousemove', (e) => {
       if (!this.running || this.modalOpen) return;
+      const sens = this.mouseSens || 1;
       if (document.pointerLockElement === this.canvas) {
-        this.player.yaw -= e.movementX * 0.0024 * (this.mouseSens || 1);
-        this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - e.movementY * 0.0024 * (this.mouseSens || 1)));
+        const mx = Number.isFinite(e.movementX) ? Math.max(-80, Math.min(80, e.movementX)) : 0;
+        const my = Number.isFinite(e.movementY) ? Math.max(-80, Math.min(80, e.movementY)) : 0;
+        this.player.yaw -= mx * 0.0024 * sens;
+        this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - my * 0.0024 * sens));
         return;
       }
-      // Seamless free-look without dragging when pointer lock isn't active
-      if (!this.hasLastMouse) {
+
+      const target = e.target;
+      const overCanvas = target === this.canvas;
+      const overInteractiveHud = !overCanvas && target && typeof target.closest === 'function'
+        && Boolean(target.closest('button, input, select, textarea, a, .modal, .hud-pill, #mp-widget, #contract-card, #hydro-minimap, .ba-acc-pill, #econ-log-panel, #update-banner, .touch-controls'));
+
+      if (overInteractiveHud) {
         this.lastMouse = { x: e.clientX, y: e.clientY };
         this.hasLastMouse = true;
+        this._cursorInCanvas = false;
+        this._cursorX = null;
         return;
       }
-      const dx = e.clientX - this.lastMouse.x;
-      const dy = e.clientY - this.lastMouse.y;
-      this.lastMouse = { x: e.clientX, y: e.clientY };
-      // Ignore giant cursor jumps when re-entering canvas
-      if (Math.hypot(dx, dy) > 120) return;
+
+      this._cursorInCanvas = true;
+      this._cursorX = e.clientX;
+
+      let rawDx = 0;
+      let rawDy = 0;
+      const hasMoveDelta =
+        Number.isFinite(e.movementX) &&
+        Number.isFinite(e.movementY) &&
+        (e.movementX !== 0 || e.movementY !== 0);
+
+      if (hasMoveDelta) {
+        rawDx = e.movementX;
+        rawDy = e.movementY;
+        // Skip absurd one-shot re-entry spikes when no prior mouse sample existed
+        if (!this.hasLastMouse && Math.hypot(rawDx, rawDy) > 160) {
+          this.lastMouse = { x: e.clientX, y: e.clientY };
+          this.hasLastMouse = true;
+          return;
+        }
+        this.lastMouse = { x: e.clientX, y: e.clientY };
+        this.hasLastMouse = true;
+      } else {
+        if (!this.hasLastMouse) {
+          this.lastMouse = { x: e.clientX, y: e.clientY };
+          this.hasLastMouse = true;
+          return;
+        }
+        rawDx = e.clientX - this.lastMouse.x;
+        rawDy = e.clientY - this.lastMouse.y;
+        this.lastMouse = { x: e.clientX, y: e.clientY };
+      }
+
+      // Clamp extreme spikes symmetrically instead of silently dropping fast trackpad swipes
+      const dx = Math.max(-80, Math.min(80, rawDx));
+      const dy = Math.max(-80, Math.min(80, rawDy));
+      if (dx === 0 && dy === 0) return;
+
       if (this.mouseDown) this.dragDist += Math.hypot(dx, dy);
-      this.player.yaw -= dx * 0.0042 * (this.mouseSens || 1);
-      this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - dy * 0.0042 * (this.mouseSens || 1)));
+      this.player.yaw -= dx * 0.0042 * sens;
+      this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - dy * 0.0042 * sens));
     });
 
     window.addEventListener('wheel', (e) => {
@@ -4377,6 +4448,20 @@ export class HydroDigGame {
 
   _updatePlayer(dt) {
     if (!this.modalOpen) {
+      // Gentle symmetric edge-turn for laptop trackpads when pointer lock is off
+      if (!this.pointerLocked && this._cursorInCanvas && this._cursorX !== null && !isTouchDevice()) {
+        const vw = window.innerWidth || 1280;
+        const edgeZone = Math.min(56, Math.max(28, vw * 0.04));
+        const edgeTurnSpeed = 1.45 * (this.mouseSens || 1);
+        if (this._cursorX >= vw - edgeZone) {
+          const t = Math.min(1, (this._cursorX - (vw - edgeZone)) / edgeZone);
+          this.player.yaw -= t * edgeTurnSpeed * dt;
+        } else if (this._cursorX <= edgeZone) {
+          const t = Math.min(1, (edgeZone - this._cursorX) / edgeZone);
+          this.player.yaw += t * edgeTurnSpeed * dt;
+        }
+      }
+
       const keyX = (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) - (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0);
       const keyZ = (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) - (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0);
       const moveX = keyX !== 0 ? keyX : (this.touchMoveX || 0);

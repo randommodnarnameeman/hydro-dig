@@ -573,9 +573,11 @@ export class HydroMultiplayer {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this._onVisibilityChange);
       const card = document.getElementById('contract-card');
-      if (card && typeof ResizeObserver !== 'undefined') {
+      const hudTop = document.getElementById('hud-top');
+      if (typeof ResizeObserver !== 'undefined' && (card || hudTop)) {
         this._contractObserver = new ResizeObserver(() => this._syncWidgetPosition());
-        this._contractObserver.observe(card);
+        if (card) this._contractObserver.observe(card);
+        if (hudTop) this._contractObserver.observe(hudTop);
       }
     }
   }

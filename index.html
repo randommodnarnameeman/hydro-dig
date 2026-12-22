@@ -100,8 +100,11 @@
         <button id="btn-compact-hud" type="button" class="hud-btn icon-only" title="Toggle Compact HUD (H)" aria-label="Toggle compact HUD" aria-pressed="false">
           ◫
         </button>
-        <button id="btn-suggestions" type="button" class="hud-btn icon-only suggest-hud-btn" title="Suggestions Box &amp; Community Board" aria-label="Open Suggestions Box">
+        <button id="btn-suggestions" type="button" class="hud-btn icon-only suggest-hud-btn" title="Suggestions Box &amp; Community Ideas" aria-label="Open Suggestions Box">
           💡
+        </button>
+        <button id="btn-controls" type="button" class="hud-btn icon-only controls-hud-btn" title="Controls &amp; Hotkeys (F1 / ?)" aria-label="Open Controls and Hotkeys">
+          ?
         </button>
         <button id="btn-menu" type="button" class="hud-btn icon-only" title="Save / Controls / Settings" aria-label="Open game menu">
           ⚙
@@ -214,6 +217,7 @@
         <span><kbd>X</kbd> Pick Up Machine</span>
         <span><kbd>B</kbd> Shop</span>
         <span><kbd>G</kbd> Dig Sites</span>
+        <span><kbd>F1 / ?</kbd> Controls</span>
       </div>
       <div id="hotbar"></div>
     </div>
@@ -399,19 +403,86 @@
             <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell &nbsp;|&nbsp; <kbd>K</kbd> — Ascend</li>
             <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
             <li><kbd>N</kbd> — Live Minimap &nbsp;|&nbsp; <kbd>P</kbd> — Drop Squad Waypoint &nbsp;|&nbsp; <kbd>V</kbd> — Quick-Say &nbsp;|&nbsp; <kbd>F</kbd> — Enter/Exit Vehicle</li>
+            <li><kbd>F1 / ?</kbd> — Open dedicated Controls popup anytime</li>
           </ul>
         </div>
       </div>
     </div>
 
-    <!-- SUGGESTIONS BOX & COMMUNITY BOARD MODAL -->
+    <!-- DEDICATED CONTROLS & HOTKEYS MODAL (F1 / ?) -->
+    <div id="controls-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="controls-modal-title">
+      <div class="modal-backdrop" data-close="controls-modal" aria-hidden="true"></div>
+      <div class="modal-panel controls-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="controls-modal-title">🎮 Controls &amp; Hotkeys</h2>
+            <p class="modal-sub">Press <kbd>F1</kbd> or <kbd>?</kbd> anytime to open • <kbd>Esc</kbd> to close</p>
+          </div>
+          <div class="modal-header-right">
+            <button type="button" class="close-btn" data-close="controls-modal" aria-label="Close controls">✕</button>
+          </div>
+        </div>
+        <div class="controls-grid">
+          <section class="controls-group">
+            <h4>Movement &amp; Camera</h4>
+            <ul>
+              <li><kbd>WASD / Arrows</kbd><span>Move &amp; steer</span></li>
+              <li><kbd>Shift</kbd><span>Sprint</span></li>
+              <li><kbd>Space</kbd><span>Jump (double-jump w/ Jet-Boots)</span></li>
+              <li><kbd>Mouse / Trackpad</kbd><span>Look around (click canvas to lock)</span></li>
+              <li><kbd>C</kbd><span>1st / 3rd Person camera</span></li>
+            </ul>
+          </section>
+          <section class="controls-group">
+            <h4>Mining &amp; Building</h4>
+            <ul>
+              <li><kbd>Left-Click</kbd><span>Dig, wash, swing, or place machine</span></li>
+              <li><kbd>1–9 / Scroll</kbd><span>Switch hotbar tool or machine</span></li>
+              <li><kbd>E</kbd><span>Interact (Wash, Smelt, Shop, Sell)</span></li>
+              <li><kbd>R</kbd><span>Rotate machine / pipe 90°</span></li>
+              <li><kbd>X</kbd><span>Pick up / refund machine</span></li>
+              <li><kbd>F</kbd><span>Enter / exit vehicle</span></li>
+            </ul>
+          </section>
+          <section class="controls-group">
+            <h4>Menus &amp; Progression</h4>
+            <ul>
+              <li><kbd>B</kbd><span>Shop &amp; Upgrades</span></li>
+              <li><kbd>G</kbd><span>Dig Sites map (6 biomes)</span></li>
+              <li><kbd>I / Tab</kbd><span>Ore Vault &amp; Stats</span></li>
+              <li><kbd>Q</kbd><span>Quick Sell carried &amp; vault</span></li>
+              <li><kbd>K</kbd><span>Prestige &amp; Ascension Tree</span></li>
+              <li><kbd>F1 / ?</kbd><span>Controls popup</span></li>
+              <li><kbd>Esc</kbd><span>Close modal / unlock mouse</span></li>
+            </ul>
+          </section>
+          <section class="controls-group">
+            <h4>Co-op &amp; Utilities</h4>
+            <ul>
+              <li><kbd>Enter</kbd><span>Co-op chat</span></li>
+              <li><kbd>V</kbd><span>Quick-Say callouts</span></li>
+              <li><kbd>P</kbd><span>Drop squad waypoint ping</span></li>
+              <li><kbd>N</kbd><span>Toggle live minimap</span></li>
+              <li><kbd>M</kbd><span>Auto-Magnet toggle</span></li>
+              <li><kbd>T</kbd><span>Day / Golden / Night cycle</span></li>
+              <li><kbd>H</kbd><span>Compact HUD &nbsp;|&nbsp; <kbd>F4</kbd> Econ Monitor</span></li>
+            </ul>
+          </section>
+        </div>
+        <div class="controls-tip">
+          <strong>Laptop trackpad tip:</strong> Click the 3D world to lock your cursor for 360° turning, or simply glide toward the left/right screen edge in free-look for smooth continuous turning.
+        </div>
+      </div>
+    </div>
+
+    <!-- SUGGESTIONS BOX, COMMUNITY IDEAS & RELEASE NOTES MODAL -->
     <div id="suggestions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="suggestions-modal-title">
       <div class="modal-backdrop" data-close="suggestions-modal" aria-hidden="true"></div>
       <div class="modal-panel suggestions-panel">
         <div class="modal-header">
           <div>
             <h2 id="suggestions-modal-title">💡 Suggestions Box</h2>
-            <p class="modal-sub">Share ideas, spot bugs, or upvote what the squad should get next — Esc or ← to close</p>
+            <p class="modal-sub">Share ideas, upvote Community Ideas, read Developer Replies &amp; Release Notes — Esc or ← to close</p>
           </div>
           <div class="modal-header-right">
             <button type="button" class="close-btn" data-close="suggestions-modal" aria-label="Close suggestions box">✕</button>
@@ -420,34 +491,31 @@
 
         <div class="shop-tabs suggest-tabs" id="suggest-tabs" role="tablist" aria-label="Suggestions sections">
           <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-suggest-tab="send">✍️ Send Idea</button>
-          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-suggest-tab="board">📋 Community Board <span id="suggest-board-count" class="suggest-count-pill">0</span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-suggest-tab="board">📋 Community Ideas <span id="suggest-board-count" class="suggest-count-pill">0</span></button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-suggest-tab="notes">📜 Release Notes</button>
         </div>
 
         <div id="suggest-pane-send" class="suggest-pane" role="tabpanel">
           <form id="suggest-form" class="suggest-form" novalidate>
             <div class="suggest-field">
-              <div class="suggest-label">Category</div>
-              <div id="suggest-categories" class="suggest-cat-pills" role="radiogroup" aria-label="Idea category">
-                <button type="button" class="suggest-cat-pill active" data-cat="upgrade" role="radio" aria-checked="true">⚙ Upgrade</button>
-                <button type="button" class="suggest-cat-pill" data-cat="bug" role="radio" aria-checked="false">🐛 Bug</button>
-                <button type="button" class="suggest-cat-pill" data-cat="area" role="radio" aria-checked="false">🗺 New Area</button>
-                <button type="button" class="suggest-cat-pill" data-cat="visual" role="radio" aria-checked="false">🎨 Audio/Look</button>
-                <button type="button" class="suggest-cat-pill" data-cat="other" role="radio" aria-checked="false">✨ Other</button>
-              </div>
-            </div>
-
-            <div class="suggest-field">
               <div class="suggest-label-row">
                 <label class="suggest-label" for="suggest-text">Your Idea</label>
-                <span id="suggest-counter" class="suggest-counter">0 / 280</span>
+                <div class="suggest-label-tools">
+                  <button id="btn-suggest-voice" type="button" class="suggest-voice-btn" aria-pressed="false" title="Dictate your idea with voice-to-text">
+                    <span class="voice-dot" aria-hidden="true"></span>
+                    <span id="suggest-voice-label">🎤 Speak</span>
+                  </button>
+                  <span id="suggest-counter" class="suggest-counter">0 / 280</span>
+                </div>
               </div>
               <textarea
                 id="suggest-text"
                 class="suggest-textarea"
                 rows="4"
                 maxlength="280"
-                placeholder="Tell us what would make Hydro Dig even cooler (e.g. a new drill, bug report, biome idea, sound tweak)..."
+                placeholder="Tell us what would make Hydro Dig even cooler! Press Enter to send (Shift+Enter for new line) or tap 🎤 Speak..."
               ></textarea>
+              <div class="suggest-input-hint">Press <kbd>Enter</kbd> to submit &bull; <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</div>
             </div>
 
             <div class="suggest-meta-row">
@@ -460,6 +528,10 @@
         </div>
 
         <div id="suggest-pane-board" class="suggest-pane hidden" role="tabpanel">
+          <div class="suggest-section-head">
+            <h3 class="suggest-section-title">Community Ideas</h3>
+            <span class="suggest-section-sub">Player threads, upvotes &amp; Developer Replies</span>
+          </div>
           <div class="suggest-board-toolbar">
             <div id="suggest-status-filters" class="suggest-filter-pills" role="tablist" aria-label="Filter suggestions by status">
               <button type="button" class="suggest-filter-pill active" data-filter="all" role="tab" aria-selected="true">All</button>
@@ -467,10 +539,18 @@
               <button type="button" class="suggest-filter-pill" data-filter="in_progress" role="tab" aria-selected="false">In Progress</button>
               <button type="button" class="suggest-filter-pill" data-filter="done" role="tab" aria-selected="false">Live!</button>
             </div>
-            <button id="btn-suggest-refresh" type="button" class="hud-btn suggest-refresh-btn" title="Refresh community board" aria-label="Refresh suggestions">↻ Refresh</button>
+            <button id="btn-suggest-refresh" type="button" class="hud-btn suggest-refresh-btn" title="Refresh community ideas" aria-label="Refresh suggestions">↻ Refresh</button>
           </div>
           <div id="suggest-board-notice" class="suggest-status hidden" role="status" aria-live="polite"></div>
           <div id="suggest-board-list" class="suggest-board-list"></div>
+        </div>
+
+        <div id="suggest-pane-notes" class="suggest-pane hidden" role="tabpanel">
+          <div class="suggest-section-head">
+            <h3 class="suggest-section-title">Release Notes</h3>
+            <span class="suggest-section-sub">Recent Hydro Dig updates &amp; player-inspired fixes</span>
+          </div>
+          <div id="suggest-notes-list" class="release-notes-list"></div>
         </div>
       </div>
     </div>

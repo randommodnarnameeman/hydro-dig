@@ -75,20 +75,57 @@ const SUGGEST_MIN_LEN = 3;
 const VERSION_POLL_MS = 30_000;
 const VOTED_STORAGE_KEY = 'hydro_dig_votes_v1';
 
-const SUGGEST_CATEGORY_LABELS = {
-  upgrade: '⚙ Upgrade',
-  bug: '🐛 Bug',
-  area: '🗺 New Area',
-  visual: '🎨 Audio/Look',
-  audio: '🔊 Audio',
-  other: '✨ Other',
-};
-
 const SUGGEST_STATUS_LABELS = {
   open: 'Open',
   in_progress: 'In Progress',
   done: 'Live!',
 };
+
+const RELEASE_NOTES = [
+  {
+    version: 'v10.1',
+    badge: 'LATEST',
+    tone: 'live',
+    title: "Bllz's Community Fixes",
+    items: [
+      'Un-hid Quests / Contract card & MP widget cleanly below ← ARCADE, ECON · F4, and the top HUD bar across desktop, tablet & narrow screens.',
+      'Suggestions Box upgrades: Enter submits ideas (Shift+Enter adds a new line), cleaner Send Idea form without category clutter, and Voice-to-Text (🎤 Speak) dictation.',
+      'Community Ideas threads now highlight author, time, site badge, and styled Developer Reply cards right underneath each post — plus this Release Notes tab.',
+      'Added a dedicated Controls popup accessible via F1, ?, or the new ? HUD button (Esc closes it).',
+      'Fixed turning right on laptop trackpads with movementX/Y free-look, clamped swipe deltas, and gentle symmetric edge-turning.',
+    ],
+  },
+  {
+    version: 'v10.0.2',
+    badge: 'LIVE',
+    tone: 'info',
+    title: 'Suggestions Box & Live Update Pipeline',
+    items: [
+      'In-game Suggestions Box with upvoting, status filters (Open / In Progress / Live!), and persistent Community Ideas board.',
+      'Non-disruptive live update banner with 1-click Save & Refresh whenever a new build ships.',
+    ],
+  },
+  {
+    version: 'v10.0.1',
+    badge: 'FIX',
+    tone: 'gold',
+    title: 'Reset World & Save Integrity Fix',
+    items: [
+      'Replaced browser confirm popups with reliable 2-click in-game confirmation for Reset Save & Ascend.',
+      'Full buffer clear, cloud save wipe, and live reset_world multiplayer sync so fresh starts stay clean.',
+    ],
+  },
+  {
+    version: 'v10.0',
+    badge: 'MAJOR',
+    tone: 'purple',
+    title: 'Prestige, Mega-Monuments & World Events',
+    items: [
+      'Ascend at $250M run earnings for permanent Hydro Shards and an 8-perk Ascension Skill Tree.',
+      'Site progression gates, cooperative Mega-Monuments, live Meteor Shower / World Events, and 60 FPS mobile optimizations.',
+    ],
+  },
+];
 
 export class GameUI {
   constructor() {
@@ -117,6 +154,11 @@ export class GameUI {
     this._suggestSubmitting = false;
     this._suggestVotingIds = new Set();
     this._votedIds = new Set();
+    this._speechRec = null;
+    this._voiceListening = false;
+    this._voiceBaseText = '';
+    this._hudLayoutObserver = null;
+    this._hudRafId = 0;
     try {
       const rawVotes = JSON.parse(localStorage.getItem(VOTED_STORAGE_KEY) || '[]');
       if (Array.isArray(rawVotes)) {
@@ -217,12 +259,18 @@ export class GameUI {
       startOverlay: document.getElementById('start-overlay'),
       btnContinue: document.getElementById('btn-continue'),
       btnSuggestions: document.getElementById('btn-suggestions'),
+      btnControls: document.getElementById('btn-controls'),
+      controlsModal: document.getElementById('controls-modal'),
       suggestionsModal: document.getElementById('suggestions-modal'),
       suggestPaneSend: document.getElementById('suggest-pane-send'),
       suggestPaneBoard: document.getElementById('suggest-pane-board'),
+      suggestPaneNotes: document.getElementById('suggest-pane-notes'),
+      suggestNotesList: document.getElementById('suggest-notes-list'),
       suggestForm: document.getElementById('suggest-form'),
       suggestText: document.getElementById('suggest-text'),
       suggestCounter: document.getElementById('suggest-counter'),
+      btnSuggestVoice: document.getElementById('btn-suggest-voice'),
+      suggestVoiceLabel: document.getElementById('suggest-voice-label'),
       suggestAuthorPreview: document.getElementById('suggest-author-preview'),
       btnSuggestSubmit: document.getElementById('btn-suggest-submit'),
       suggestStatus: document.getElementById('suggest-status'),
@@ -304,12 +352,16 @@ export class GameUI {
       this.toast(muted ? '🔇 Sound Muted' : '🔊 Sound On', muted ? '' : 'aqua');
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.toggleModal('menu-modal'));
+    if (this.els.btnControls) {
+      this.els.btnControls.addEventListener('click', () => this.toggleModal('controls-modal'));
+    }
     if (this.els.btnSuggestions) {
       this.els.btnSuggestions.addEventListener('click', () => this.toggleModal('suggestions-modal'));
     }
     this._bindSuggestionsUI();
     this._bindUpdateBanner();
     this._startVersionPolling();
+    this._initHudLayoutObserver();
 
     // Vault buttons
     this.els.btnVaultSell.addEventListener('click', () => {
@@ -579,6 +631,7 @@ export class GameUI {
 
   closeAllModals({ restoreFocus = true } = {}) {
     this._disarmConfirmButtons?.();
+    this._stopVoiceInput?.();
     document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
     this._updateModalFlag({ restoreFocus });
   }
@@ -1474,23 +1527,93 @@ export class GameUI {
     `;
   }
 
-  // ── Suggestions Box & Community Board ────────────────────────────────────
+  // ── Dynamic HUD Safe Offsets (never hide quests behind top pills) ────────
+  _initHudLayoutObserver() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const scheduleSync = () => {
+      if (this._hudRafId) return;
+      this._hudRafId = window.requestAnimationFrame(() => {
+        this._hudRafId = 0;
+        this._syncHudOffsets();
+      });
+    };
+    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('orientationchange', scheduleSync);
+    if (typeof document.fonts?.ready?.then === 'function') {
+      document.fonts.ready.then(scheduleSync).catch(() => {});
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      this._hudLayoutObserver = new ResizeObserver(scheduleSync);
+      const hudTop = document.getElementById('hud-top');
+      if (hudTop) this._hudLayoutObserver.observe(hudTop);
+      const groups = document.querySelectorAll('#hud-top .hud-group');
+      groups.forEach((g) => this._hudLayoutObserver.observe(g));
+      const econBtn = document.getElementById('econ-toggle-btn');
+      if (econBtn) this._hudLayoutObserver.observe(econBtn);
+      const arcadeLink = document.querySelector('a[href="/"]');
+      if (arcadeLink) this._hudLayoutObserver.observe(arcadeLink);
+    }
+    // Re-run once injected pills (ECON · F4, account pill) finish mounting
+    scheduleSync();
+    window.setTimeout(scheduleSync, 180);
+    window.setTimeout(scheduleSync, 800);
+  }
+
+  _syncHudOffsets() {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const topBandLimit = Math.min(260, vh * 0.42);
+    const measureBottom = (el) => {
+      if (!el) return 0;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return 0;
+      if (r.top > topBandLimit) return 0;
+      return r.bottom;
+    };
+
+    const hudTop = document.getElementById('hud-top');
+    const groups = hudTop ? hudTop.querySelectorAll('.hud-group') : [];
+    const leftGroup = groups[0] || null;
+    const rightGroup = groups[1] || null;
+    const econBtn = document.getElementById('econ-toggle-btn');
+    const arcadeLink = document.querySelector('a[href="/"]');
+    const accPill = document.querySelector('.ba-acc-pill[data-game="hydro-dig"]');
+
+    const topPillsBottom = Math.max(
+      measureBottom(arcadeLink),
+      measureBottom(econBtn),
+      measureBottom(accPill)
+    );
+    const hudTopStart = topPillsBottom > 0 ? Math.ceil(topPillsBottom + 8) : 44;
+    root.style.setProperty('--hud-top-start', `${hudTopStart}px`);
+
+    const stacked = vw <= 820;
+    const hudTopBottom = measureBottom(hudTop);
+    const leftBottom = Math.max(
+      topPillsBottom,
+      stacked ? hudTopBottom : measureBottom(leftGroup)
+    );
+    const rightBottom = Math.max(
+      topPillsBottom,
+      stacked ? hudTopBottom : measureBottom(rightGroup)
+    );
+
+    const safeLeftBelow = Math.max(82, Math.ceil((leftBottom || 110) + 10));
+    const safeRightBelow = Math.max(82, Math.ceil((rightBottom || 110) + 10));
+    root.style.setProperty('--hud-left-below', `${safeLeftBelow}px`);
+    root.style.setProperty('--hud-right-below', `${safeRightBelow}px`);
+
+    this.game?.mp?._syncWidgetPosition?.();
+  }
+
+  // ── Suggestions Box, Community Ideas & Release Notes ─────────────────────
   _bindSuggestionsUI() {
     if (!this.els.suggestionsModal) return;
 
     document.querySelectorAll('#suggest-tabs .tab-btn[data-suggest-tab]').forEach((btn) => {
       btn.addEventListener('click', () => this._switchSuggestTab(btn.dataset.suggestTab));
-    });
-
-    document.querySelectorAll('#suggest-categories .suggest-cat-pill[data-cat]').forEach((pill) => {
-      pill.addEventListener('click', () => {
-        this._suggestCategory = pill.dataset.cat || 'other';
-        document.querySelectorAll('#suggest-categories .suggest-cat-pill').forEach((p) => {
-          const active = p === pill;
-          p.classList.toggle('active', active);
-          p.setAttribute('aria-checked', String(active));
-        });
-      });
     });
 
     document.querySelectorAll('#suggest-status-filters .suggest-filter-pill[data-filter]').forEach((pill) => {
@@ -1507,7 +1630,17 @@ export class GameUI {
 
     if (this.els.suggestText) {
       this.els.suggestText.addEventListener('input', () => this._syncSuggestCounter());
+      this.els.suggestText.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          this._submitSuggestion();
+        }
+      });
       this._syncSuggestCounter();
+    }
+
+    if (this.els.btnSuggestVoice) {
+      this.els.btnSuggestVoice.addEventListener('click', () => this._toggleVoiceInput());
     }
 
     if (this.els.suggestForm) {
@@ -1522,11 +1655,118 @@ export class GameUI {
         this.loadSuggestions({ showLoading: true });
       });
     }
+
+    this.renderReleaseNotes();
+  }
+
+  _getSpeechRecognitionCtor() {
+    if (typeof window === 'undefined') return null;
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  _setVoiceButtonState(listening) {
+    this._voiceListening = !!listening;
+    if (this.els.btnSuggestVoice) {
+      this.els.btnSuggestVoice.classList.toggle('listening', this._voiceListening);
+      this.els.btnSuggestVoice.setAttribute('aria-pressed', String(this._voiceListening));
+    }
+    if (this.els.suggestVoiceLabel) {
+      this.els.suggestVoiceLabel.textContent = this._voiceListening ? 'Stop' : '🎤 Speak';
+    }
+  }
+
+  _stopVoiceInput() {
+    const rec = this._speechRec;
+    this._speechRec = null;
+    if (rec) {
+      try { rec.onresult = null; rec.onerror = null; rec.onend = null; rec.stop(); } catch (_) {}
+    }
+    this._setVoiceButtonState(false);
+  }
+
+  _toggleVoiceInput() {
+    if (this._voiceListening) {
+      this._stopVoiceInput();
+      this._setSuggestNotice(this.els.suggestStatus, '', 'info');
+      return;
+    }
+    const SpeechRec = this._getSpeechRecognitionCtor();
+    if (!SpeechRec) {
+      const msg = 'Voice-to-text is not supported in this browser — try Chrome, Edge, or Safari!';
+      this.toast(`🎤 ${msg}`, 'warn');
+      this._setSuggestNotice(this.els.suggestStatus, msg, 'warn');
+      return;
+    }
+    if (!this.els.suggestText) return;
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.maxAlternatives = 1;
+
+      const existing = this.els.suggestText.value.trim();
+      this._voiceBaseText = existing ? `${existing} ` : '';
+      let finalChunk = '';
+
+      rec.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const t = res?.[0]?.transcript || '';
+          if (res.isFinal) finalChunk += t;
+          else interim += t;
+        }
+        const combined = `${this._voiceBaseText}${finalChunk}${interim}`.replace(/\s+/g, ' ').slice(0, SUGGEST_MAX_LEN);
+        if (this.els.suggestText) {
+          this.els.suggestText.value = combined;
+          this._syncSuggestCounter();
+        }
+        if (interim.trim()) {
+          this._setSuggestNotice(this.els.suggestStatus, `🎤 Listening: "${interim.trim()}"`, 'info');
+        }
+      };
+
+      rec.onerror = (event) => {
+        const err = event?.error || 'unknown';
+        if (err === 'aborted') return;
+        const friendly = err === 'not-allowed' || err === 'service-not-allowed'
+          ? 'Microphone access blocked — allow mic permission to use voice-to-text.'
+          : err === 'no-speech'
+            ? 'No speech heard — tap 🎤 Speak to try again.'
+            : 'Voice input stopped unexpectedly — you can keep typing!';
+        this._setSuggestNotice(this.els.suggestStatus, friendly, 'warn');
+        this.toast(friendly, 'warn');
+        this._stopVoiceInput();
+      };
+
+      rec.onend = () => {
+        if (this._speechRec === rec) {
+          this._speechRec = null;
+          this._setVoiceButtonState(false);
+          if (this.els.suggestStatus?.textContent?.startsWith('🎤 Listening')) {
+            this._setSuggestNotice(this.els.suggestStatus, '', 'info');
+          }
+        }
+      };
+
+      this._speechRec = rec;
+      this._setVoiceButtonState(true);
+      this._setSuggestNotice(this.els.suggestStatus, '🎤 Listening… speak your idea clearly (tap Stop when done).', 'info');
+      rec.start();
+    } catch (_) {
+      this._stopVoiceInput();
+      const msg = 'Could not start microphone dictation right now — please type your idea.';
+      this.toast(msg, 'warn');
+      this._setSuggestNotice(this.els.suggestStatus, msg, 'warn');
+    }
   }
 
   _onOpenSuggestionsModal() {
     this._syncSuggestAuthorPreview();
     this._syncSuggestCounter();
+    this.renderReleaseNotes();
     if (!this._suggestLoaded) {
       this.loadSuggestions({ showLoading: false });
     } else if (this._suggestTab === 'board') {
@@ -1535,7 +1775,8 @@ export class GameUI {
   }
 
   _switchSuggestTab(tab) {
-    this._suggestTab = tab === 'board' ? 'board' : 'send';
+    if (tab !== 'send') this._stopVoiceInput();
+    this._suggestTab = tab === 'board' ? 'board' : tab === 'notes' ? 'notes' : 'send';
     document.querySelectorAll('#suggest-tabs .tab-btn[data-suggest-tab]').forEach((btn) => {
       const active = btn.dataset.suggestTab === this._suggestTab;
       btn.classList.toggle('active', active);
@@ -1543,9 +1784,29 @@ export class GameUI {
     });
     if (this.els.suggestPaneSend) this.els.suggestPaneSend.classList.toggle('hidden', this._suggestTab !== 'send');
     if (this.els.suggestPaneBoard) this.els.suggestPaneBoard.classList.toggle('hidden', this._suggestTab !== 'board');
+    if (this.els.suggestPaneNotes) this.els.suggestPaneNotes.classList.toggle('hidden', this._suggestTab !== 'notes');
     if (this._suggestTab === 'board') {
       this.loadSuggestions({ showLoading: !this._suggestLoaded });
+    } else if (this._suggestTab === 'notes') {
+      this.renderReleaseNotes();
     }
+  }
+
+  renderReleaseNotes() {
+    if (!this.els.suggestNotesList) return;
+    const html = RELEASE_NOTES.map((rn) => `
+      <article class="release-note-card tone-${this._escapeHtml(rn.tone)}">
+        <div class="rn-head">
+          <span class="rn-version">${this._escapeHtml(rn.version)}</span>
+          <span class="rn-badge ${this._escapeHtml(rn.tone)}">${this._escapeHtml(rn.badge)}</span>
+          <h4 class="rn-title">${this._escapeHtml(rn.title)}</h4>
+        </div>
+        <ul class="rn-list">
+          ${rn.items.map((item) => `<li>${this._escapeHtml(item)}</li>`).join('')}
+        </ul>
+      </article>
+    `).join('');
+    this.els.suggestNotesList.innerHTML = html;
   }
 
   _syncSuggestCounter() {
@@ -1598,8 +1859,9 @@ export class GameUI {
       return;
     }
 
+    this._stopVoiceInput();
     const { author, color, siteId } = this._getSuggestIdentity();
-    const category = this._suggestCategory || 'other';
+    const category = 'upgrade';
     this._suggestSubmitting = true;
     if (this.els.btnSuggestSubmit) {
       this.els.btnSuggestSubmit.disabled = true;
@@ -1721,7 +1983,6 @@ export class GameUI {
       const id = String(s.id || '');
       const statusKey = SUGGEST_STATUS_LABELS[s.status] ? s.status : 'open';
       const statusLabel = SUGGEST_STATUS_LABELS[statusKey];
-      const catLabel = SUGGEST_CATEGORY_LABELS[s.category] || SUGGEST_CATEGORY_LABELS.other;
       const author = s.author || 'Miner';
       const color = this._safeHexColor(s.color || '#38d6f5');
       const siteDef = s.siteId ? getDigSite(s.siteId) : null;
@@ -1736,7 +1997,12 @@ export class GameUI {
       card.dataset.suggestId = id;
 
       const noteHtml = s.note
-        ? `<div class="suggest-dev-note"><span class="dev-note-tag">DEV</span> ${this._escapeHtml(s.note)}</div>`
+        ? `<div class="suggest-dev-reply" role="note" aria-label="Developer reply">
+             <div class="dev-reply-head">
+               <span class="dev-reply-badge">🛠 Developer Reply</span>
+             </div>
+             <div class="dev-reply-text">${this._escapeHtml(s.note)}</div>
+           </div>`
         : '';
 
       card.innerHTML = `
@@ -1746,16 +2012,15 @@ export class GameUI {
         </button>
         <div class="suggest-card-body">
           <div class="suggest-card-head">
+            <span class="suggest-author-chip">
+              <span class="suggest-author-dot" style="background:${color}" aria-hidden="true"></span>
+              <span class="suggest-author-name">${this._escapeHtml(author)}</span>
+            </span>
             <span class="suggest-status-pill ${this._escapeHtml(statusKey)}">${this._escapeHtml(statusLabel)}</span>
-            <span class="suggest-cat-badge">${this._escapeHtml(catLabel)}</span>
             ${siteLabel ? `<span class="suggest-site-badge">${this._escapeHtml(siteLabel)}</span>` : ''}
             ${relTime ? `<span class="suggest-time">${this._escapeHtml(relTime)}</span>` : ''}
           </div>
           <p class="suggest-text">${this._escapeHtml(s.text || '')}</p>
-          <div class="suggest-author-line">
-            <span class="suggest-author-dot" style="background:${color}" aria-hidden="true"></span>
-            <span>${this._escapeHtml(author)}</span>
-          </div>
           ${noteHtml}
         </div>
       `;
