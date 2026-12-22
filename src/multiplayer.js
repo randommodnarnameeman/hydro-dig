@@ -1134,7 +1134,30 @@ export class HydroMultiplayer {
     }
   }
 
+  clearPendingBuffers() {
+    if (this._cashFlushTimer) {
+      clearTimeout(this._cashFlushTimer);
+      this._cashFlushTimer = null;
+    }
+    this._pendingCashDelta = 0;
+    this._pendingCashReason = '';
+    if (this._vaultFlushTimer) {
+      clearTimeout(this._vaultFlushTimer);
+      this._vaultFlushTimer = null;
+    }
+    this._pendingVaultDeltas = {};
+    if (this._goalFlushTimer) {
+      clearTimeout(this._goalFlushTimer);
+      this._goalFlushTimer = null;
+    }
+    this._pendingGoalDeltas = {};
+  }
+
   _flushAllPending() {
+    if (this.game?._resetting) {
+      this.clearPendingBuffers();
+      return;
+    }
     this._flushCashDeltas();
     this._flushVaultDeltas();
     if (this._goalFlushTimer) {
@@ -1144,6 +1167,14 @@ export class HydroMultiplayer {
     if (this._pendingGoalDeltas && Object.keys(this._pendingGoalDeltas).length > 0) {
       this._flushGoalDeltas();
     }
+  }
+
+  notifyResetWorld(mode = 'full', starterCash = 220) {
+    this.clearPendingBuffers();
+    if (this.status !== 'online') return false;
+    const cleanMode = mode === 'ascend' ? 'ascend' : 'full';
+    const cash = Math.max(0, Math.min(10000, Math.floor(Number(starterCash) || 220)));
+    return this._send({ type: 'reset_world', mode: cleanMode, starterCash: cash });
   }
 
   notifyVaultReplace(vault) {
@@ -1777,6 +1808,42 @@ export class HydroMultiplayer {
       case 'world_event_sync': {
         this.hasServerWorldEvent = true;
         this.game.setWorldEvent?.(msg.event || null, true);
+        break;
+      }
+
+      case 'world_reset': {
+        this.clearPendingBuffers();
+        this._clearWaypoints?.();
+        if (msg.shared && Number.isFinite(Number(msg.shared.seq))) {
+          this._sharedSeq = Math.floor(Number(msg.shared.seq));
+        } else {
+          this._sharedSeq = 0;
+        }
+        if (msg.siteStates && typeof msg.siteStates === 'object') {
+          this.siteStates = msg.siteStates;
+        } else {
+          this.siteStates = {};
+        }
+        if (msg.mode === 'full') {
+          this.teamGoals = { dug: 0, machines: 0, washed: 0, gems: 0, earned: 0 };
+          this.unlockedTrophies = [];
+          this.frenzyUntil = 0;
+          this.teamAscensions = 0;
+          this._renderTeamGoals();
+          this._renderFrenzyBanner();
+        } else if (msg.teamGoals && typeof msg.teamGoals === 'object') {
+          this._applyTeamGoals(msg.teamGoals, false);
+        }
+        if (Number.isFinite(Number(msg.teamAscensions))) {
+          this.teamAscensions = Math.max(0, Math.floor(Number(msg.teamAscensions)));
+        }
+        if (msg.monuments && typeof msg.monuments === 'object') {
+          this.game.applyMonumentsSync?.(msg.monuments, null, 0, null, true);
+        }
+        if (msg.byId && msg.byId === this.selfId && this.game._resetting) {
+          break;
+        }
+        this.game.applyRemoteWorldReset?.(msg);
         break;
       }
 

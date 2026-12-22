@@ -2776,3 +2776,16 @@ body.is-touch .hydro-minimap {
   .ascend-hero-stats { grid-template-columns: repeat(2, 1fr); }
   .gate-row { grid-template-columns: 98px 1fr; }
 }
+
+/* In-game 2-click confirm pulse (replaces blocked window.confirm) */
+.confirm-armed {
+  background: linear-gradient(135deg, #dc2626, #f59e0b) !important;
+  border-color: #fde047 !important;
+  color: #fff !important;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.7) !important;
+  animation: confirmPulse 0.7s ease-in-out infinite alternate;
+}
+@keyframes confirmPulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.03); }
+}

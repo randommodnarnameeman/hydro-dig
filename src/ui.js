@@ -85,6 +85,10 @@ export class GameUI {
     this._lastShopCash = null;
     this._lastVaultSignature = '';
     this._lastFocusEl = null;
+    this._resetConfirmTimer = null;
+    this._ascendConfirmTimer = null;
+    this._resetArmed = false;
+    this._ascendArmed = false;
     this.els = {
       cash: document.getElementById('hud-cash'),
       prestigeBadge: document.getElementById('hud-prestige'),
@@ -213,9 +217,17 @@ export class GameUI {
         const pending = game.getPendingShards?.() || 0;
         if (pending <= 0) return;
         const nextP = (game.state.prestige || 0) + 1;
-        if (confirm(`Ascend to Prestige P${nextP} for +${pending} Hydro Shards?\n\nCash, basic upgrades, dig site unlocks & placed machines reset. Your Hydro Shards, Ascension Perks & Co-op Mega-Monuments are KEPT FOREVER!`)) {
-          game.ascendNow();
+        if (!this._ascendArmed) {
+          this._ascendArmed = true;
+          this.els.btnDoAscend.classList.add('confirm-armed');
+          this.els.btnDoAscend.textContent = `⚠ Click Again to Ascend → P${nextP} (+${pending} 🔮)`;
+          this.toast(`Click Ascend again within 5s to confirm Prestige P${nextP}!`, 'gold');
+          clearTimeout(this._ascendConfirmTimer);
+          this._ascendConfirmTimer = setTimeout(() => this._disarmConfirmButtons(), 5000);
+          return;
         }
+        this._disarmConfirmButtons();
+        game.ascendNow();
       });
     }
     document.getElementById('btn-inventory').addEventListener('click', () => this.toggleModal('vault-modal'));
@@ -260,11 +272,24 @@ export class GameUI {
       game.vacuumLooseItems();
       this.closeAllModals();
     });
-    document.getElementById('btn-reset-save').addEventListener('click', () => {
-      if (confirm('Reset your entire Hydro Dig save and start fresh?')) {
+    const btnResetSave = document.getElementById('btn-reset-save');
+    if (btnResetSave) {
+      btnResetSave.addEventListener('click', () => {
+        if (!this._resetArmed) {
+          this._resetArmed = true;
+          btnResetSave.classList.add('confirm-armed');
+          btnResetSave.textContent = '⚠ Click Again to Confirm Reset';
+          this.toast('Click Reset Save again within 5s to wipe & restart!', 'error');
+          clearTimeout(this._resetConfirmTimer);
+          this._resetConfirmTimer = setTimeout(() => this._disarmConfirmButtons(), 5000);
+          return;
+        }
+        this._disarmConfirmButtons();
+        btnResetSave.disabled = true;
+        btnResetSave.textContent = '⏳ Resetting World...';
         game.resetSave();
-      }
-    });
+      });
+    }
 
     // Modal close buttons / backdrops
     document.querySelectorAll('[data-close]').forEach((el) => {
@@ -383,6 +408,30 @@ export class GameUI {
     }
   }
 
+  _disarmConfirmButtons() {
+    this._resetArmed = false;
+    this._ascendArmed = false;
+    if (this._resetConfirmTimer) {
+      clearTimeout(this._resetConfirmTimer);
+      this._resetConfirmTimer = null;
+    }
+    if (this._ascendConfirmTimer) {
+      clearTimeout(this._ascendConfirmTimer);
+      this._ascendConfirmTimer = null;
+    }
+    const btnReset = document.getElementById('btn-reset-save');
+    if (btnReset && !this.game?._resetting) {
+      btnReset.classList.remove('confirm-armed');
+      btnReset.disabled = false;
+      btnReset.textContent = '🗑 Reset Save & Start Fresh';
+    }
+    if (this.els.btnDoAscend) {
+      this.els.btnDoAscend.classList.remove('confirm-armed');
+      const pending = this.game?.getPendingShards?.() || 0;
+      this.els.btnDoAscend.textContent = pending > 0 ? `🔮 Ascend (+${pending} Shards)` : '🔮 Ascend Locked ($250M)';
+    }
+  }
+
   _setText(el, val) {
     if (!el) return;
     const str = String(val);
@@ -459,6 +508,7 @@ export class GameUI {
   }
 
   closeAllModals({ restoreFocus = true } = {}) {
+    this._disarmConfirmButtons?.();
     document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
     this._updateModalFlag({ restoreFocus });
   }
@@ -1056,7 +1106,7 @@ export class GameUI {
         ? `Ready! Ascend now for +${pending} Hydro Shards (+25% base sell aura per Prestige!)`
         : `${formatMoney(runEarned)} / ${formatMoney(ASCENSION_THRESHOLD)} run earnings to unlock Ascension`
     );
-    if (this.els.btnDoAscend) {
+    if (this.els.btnDoAscend && !this._ascendArmed) {
       this.els.btnDoAscend.disabled = pending <= 0;
       this.els.btnDoAscend.textContent = pending > 0 ? `🔮 Ascend (+${pending} Shards)` : '🔮 Ascend Locked ($250M)';
     }

@@ -116,6 +116,7 @@ export class HydroDigGame {
 
     this.running = false;
     this.modalOpen = false;
+    this._resetting = false;
     this.lastTime = 0;
     this.elapsed = 0;
     this.autoSaveTimer = 0;
@@ -1666,8 +1667,19 @@ export class HydroDigGame {
     }
   }
 
-  _flushEconomyBatch() {
+  _clearPendingEconomyBatch() {
     if (!this._econ) return;
+    if (this._econ.flushTimer) {
+      clearTimeout(this._econ.flushTimer);
+      this._econ.flushTimer = null;
+    }
+    this._econ.pendingEarnAmount = 0;
+    this._econ.pendingEarnCount = 0;
+    this._econ.pendingEarnSources = {};
+  }
+
+  _flushEconomyBatch() {
+    if (!this._econ || this._resetting) return;
     if (this._econ.flushTimer) {
       clearTimeout(this._econ.flushTimer);
       this._econ.flushTimer = null;
@@ -2131,7 +2143,9 @@ export class HydroDigGame {
       return false;
     }
     this.sound.unlock();
-    this.mp?._flushAllPending?.();
+    // Clear queued 1.2s payouts BEFORE resetting so old $1T bursts never resurrect on top of Prestige run
+    this._clearPendingEconomyBatch();
+    this.mp?.clearPendingBuffers?.();
 
     const prevPrestige = Math.max(0, Math.floor(Number(this.state.prestige) || 0));
     const nextPrestige = prevPrestige + 1;
@@ -2156,8 +2170,28 @@ export class HydroDigGame {
     };
 
     this.state = fresh;
+    this._resetWorldEntitiesToStarter();
+    this._updateMegaMonumentsVisuals();
+    this._recomputeWaterNetwork();
+    this._syncHotbarAndTools();
+    this._syncVehicleButton();
+    this.teleportToClaim();
 
-    // Reset world entities to Riverbank starter state
+    this.mp?.notifyResetWorld?.('ascend', fresh.cash);
+    this.mp?.notifyAscend?.(nextPrestige, pending);
+    this.saveGame();
+    try {
+      window.ArcadeAccounts?.saveNow?.({ gameId: 'hydro-dig', force: true });
+    } catch (_) {}
+    this.sound.playFrenzy?.() || this.sound.playBuy();
+    this._spawnParticles(new THREE.Vector3(this.player.x, this.player.y + 1.5, this.player.z), 0xc084fc, 28, 6.2);
+    this.ui.toast(`🔮 ASCENDED to Prestige P${nextPrestige}! Earned +${pending} Hydro Shards!`, 'gold');
+    this.ui.syncAll(this);
+    this.ui.syncAscendUI?.(this);
+    return true;
+  }
+
+  _resetWorldEntitiesToStarter() {
     for (const it of this.items) this.itemGroup.remove(it.mesh);
     this.items = [];
     this._clearHeldItem();
@@ -2179,25 +2213,66 @@ export class HydroDigGame {
       this.vehicleMesh = null;
       this._vehicleTypeBuilt = null;
     }
-
     this._applySiteAtmosphere(this.getCurrentSite(), true);
     this._rebuildDigGridForSite(this.getCurrentSite());
     this._positionMegaMonumentsForSite(this.getCurrentSite());
     this._placeStarterSetup();
+  }
+
+  applyRemoteWorldReset(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    this._clearPendingEconomyBatch();
+    this.mp?.clearPendingBuffers?.();
+
+    const mode = msg.mode === 'ascend' ? 'ascend' : 'full';
+    const starterCash = Number.isFinite(Number(msg.shared?.cash))
+      ? Math.max(0, Math.floor(Number(msg.shared.cash)))
+      : 220;
+    const prev = this.state || {};
+    const fresh = this._createDefaultState();
+    if (mode === 'ascend') {
+      fresh.prestige = Math.max(0, Math.floor(Number(prev.prestige) || 0));
+      fresh.hydroShards = Math.max(0, Math.floor(Number(prev.hydroShards) || 0));
+      fresh.ascensionPerks = { ...(prev.ascensionPerks || {}) };
+      fresh.lifetimeEarnings = Math.max(Number(prev.lifetimeEarnings) || 0, Number(prev.totalEarned) || 0);
+      fresh.monuments = { ...(prev.monuments || {}) };
+    }
+    fresh.cash = starterCash;
+    fresh.totalEarned = starterCash;
+    fresh.stats.totalEarned = starterCash;
+    if (msg.shared?.machineInventory && typeof msg.shared.machineInventory === 'object') {
+      fresh.machineInventory = { ...msg.shared.machineInventory };
+    }
+    if (msg.shared?.vault && typeof msg.shared.vault === 'object') {
+      fresh.vault = { ...msg.shared.vault };
+    }
+    if (mode === 'full') {
+      fresh.monuments = {};
+    }
+
+    this.state = fresh;
+    this._resetWorldEntitiesToStarter();
     this._updateMegaMonumentsVisuals();
     this._recomputeWaterNetwork();
     this._syncHotbarAndTools();
     this._syncVehicleButton();
     this.teleportToClaim();
-
-    this.mp?.notifyAscend?.(nextPrestige, pending);
     this.saveGame();
-    this.sound.playFrenzy?.() || this.sound.playBuy();
-    this._spawnParticles(new THREE.Vector3(this.player.x, this.player.y + 1.5, this.player.z), 0xc084fc, 28, 6.2);
-    this.ui.toast(`🔮 ASCENDED to Prestige P${nextPrestige}! Earned +${pending} Hydro Shards!`, 'gold');
     this.ui.syncAll(this);
     this.ui.syncAscendUI?.(this);
-    return true;
+    if (this.ui.els?.shopModal && !this.ui.els.shopModal.classList.contains('hidden')) {
+      this.ui.renderShop();
+    }
+    if (this.ui.els?.sitesModal && !this.ui.els.sitesModal.classList.contains('hidden')) {
+      this.ui.renderSites();
+    }
+    const who = msg.by || 'A teammate';
+    this.ui.toast(
+      mode === 'full'
+        ? `🧹 ${who} reset the shared co-op world to a fresh claim!`
+        : `🔮 ${who} started a fresh Ascended run!`,
+      'aqua'
+    );
   }
 
   buyAscensionPerk(perkId) {
@@ -3718,6 +3793,7 @@ export class HydroDigGame {
 
   // ==================== SAVE / LOAD ====================
   saveGame() {
+    if (this._resetting) return;
     try {
       this.state.cellDepths = {};
       for (const [k, c] of this.cells.entries()) {
@@ -3815,8 +3891,71 @@ export class HydroDigGame {
     }
   }
 
-  resetSave() {
-    localStorage.removeItem(SAVE_KEY);
+  async resetSave() {
+    if (this._resetting) return;
+    this._resetting = true;
+    this.running = false;
+    this.ui.toast('World reset! Reloading fresh claim...', 'gold');
+
+    // 1. Wipe all queued 1.2s economy & multiplayer batch buffers so nothing resurrects
+    this._clearPendingEconomyBatch();
+    this.mp?.clearPendingBuffers?.();
+
+    // 2. Ask server to reset the shared Firestore-backed co-op world (best-effort)
+    try {
+      this.mp?.notifyResetWorld?.('full', 220);
+    } catch (_) {}
+
+    // 3. Overwrite local save with clean default state so accounts.js never auto-pulls an old cloud save
+    const fresh = this._createDefaultState();
+    const freshStr = JSON.stringify(fresh);
+    try {
+      localStorage.removeItem(SAVE_KEY);
+      localStorage.removeItem('hydro_dig_steps_done');
+      localStorage.setItem(SAVE_KEY, freshStr);
+    } catch (_) {}
+
+    // 4. Overwrite signed-in account cloud save with clean fresh state (if signed in)
+    const tasks = [];
+    try {
+      const token = window.ArcadeAccounts?.getToken?.();
+      if (token) {
+        if (typeof window.ArcadeAccounts.saveNow === 'function') {
+          tasks.push(
+            Promise.resolve(
+              window.ArcadeAccounts.saveNow({
+                gameId: 'hydro-dig',
+                force: true,
+                data: { [SAVE_KEY]: freshStr },
+              })
+            ).catch(() => {})
+          );
+        } else {
+          tasks.push(
+            fetch('/api/saves/hydro-dig', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token,
+              },
+              body: JSON.stringify({
+                v: 1,
+                gameId: 'hydro-dig',
+                clientUpdatedAt: Date.now(),
+                storage: { [SAVE_KEY]: freshStr },
+              }),
+              keepalive: true,
+            }).catch(() => {})
+          );
+        }
+      }
+    } catch (_) {}
+
+    // Briefly wait for WS reset_world & cloud save PUT to leave the browser, then reload cleanly
+    await Promise.race([
+      Promise.allSettled(tasks).then(() => new Promise((r) => setTimeout(r, 180))),
+      new Promise((r) => setTimeout(r, 650)),
+    ]);
     window.location.reload();
   }
 
