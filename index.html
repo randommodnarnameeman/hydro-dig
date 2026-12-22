@@ -30,7 +30,7 @@
         <div class="hud-pill cash-pill">
           <span class="pill-icon">◈</span>
           <div>
-            <div class="pill-label">HYDRO COINS</div>
+            <div class="pill-label">HYDRO COINS <span id="hud-prestige" class="prestige-badge hidden">P0</span></div>
             <div id="hud-cash" class="pill-value">$0</div>
           </div>
         </div>
@@ -63,6 +63,9 @@
         </button>
         <button id="btn-sites" type="button" class="hud-btn sites-btn" title="Travel Between 6 Dig Sites (G)" aria-label="Open Dig Sites map">
           <span aria-hidden="true">🗺</span> <span id="site-btn-label">Sites</span> <kbd>G</kbd>
+        </button>
+        <button id="btn-ascend" type="button" class="hud-btn ascend-btn" title="Prestige &amp; Ascension Tree (K)" aria-label="Open Prestige and Ascension">
+          <span aria-hidden="true">🔮</span> Ascend <span id="ascend-ready-dot" class="ready-dot hidden" aria-hidden="true"></span> <kbd>K</kbd>
         </button>
         <button id="btn-inventory" type="button" class="hud-btn" title="Ore Vault &amp; Claim Ledger (Tab / I)" aria-label="Open Ore Vault and Claim Ledger">
           <span aria-hidden="true">🎒</span> Vault <kbd>I</kbd>
@@ -160,6 +163,14 @@
       <span class="frenzy-sub">2× Value &amp; Luck!</span>
     </div>
 
+    <!-- 10.0 Live Cooperative World Event Banner -->
+    <div id="world-event-banner" class="world-event-banner hidden" role="status" aria-live="polite">
+      <span id="we-icon" class="we-icon" aria-hidden="true">☄️</span>
+      <span id="we-name" class="we-name">METEOR SHOWER</span>
+      <span id="we-timer" class="we-timer">75s</span>
+      <span id="we-sub" class="we-sub">Star-ores raining into your pit!</span>
+    </div>
+
     <!-- 9.7 Self 1st-person Speech Bubble (also mirrored in 3D above avatar in 3rd person) -->
     <div id="self-speech-bubble" class="self-speech-bubble hidden" role="status" aria-live="polite"></div>
 
@@ -237,6 +248,7 @@
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="upgrades">★ Upgrades</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="expansions">🗺 Claim &amp; World</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decor">✨ Relics &amp; Fun</button>
+          <button type="button" class="tab-btn monuments-tab" role="tab" aria-selected="false" data-tab="monuments">🏛 Monuments</button>
         </div>
 
         <div class="shop-filter-row">
@@ -282,6 +294,40 @@
             <div id="vault-mults" class="stats-list"></div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- ASCENSION / PRESTIGE MODAL (10.0) -->
+    <div id="ascend-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ascend-modal-title">
+      <div class="modal-backdrop" data-close="ascend-modal" aria-hidden="true"></div>
+      <div class="modal-panel ascend-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="ascend-modal-title">🔮 Prestige &amp; Ascension Tree</h2>
+            <p class="modal-sub">Ascend at $250M run earnings to earn permanent Hydro Shards &amp; stack massive multipliers!</p>
+          </div>
+          <div class="modal-header-right">
+            <div class="modal-cash shard-pill">🔮 <span id="ascend-shards-bal">0</span> Shards</div>
+            <button type="button" class="close-btn" data-close="ascend-modal" aria-label="Close ascension">✕</button>
+          </div>
+        </div>
+        <div class="ascend-hero">
+          <div class="ascend-hero-stats">
+            <div><span class="ah-label">PRESTIGE</span><b id="ascend-prestige-badge" class="ah-val">P0</b></div>
+            <div><span class="ah-label">RUN EARNED</span><b id="ascend-run-earned" class="ah-val">$0</b></div>
+            <div><span class="ah-label">NEXT SHARDS</span><b id="ascend-pending-shards" class="ah-val shard-glow">+0 🔮</b></div>
+            <div><span class="ah-label">SQUAD ASCENDS</span><b id="ascend-squad-count" class="ah-val">0</b></div>
+          </div>
+          <div class="ascend-bar-wrap">
+            <div id="ascend-bar-fill" class="ascend-bar-fill" style="width: 0%"></div>
+          </div>
+          <div class="ascend-hero-foot">
+            <span id="ascend-threshold-text" class="ascend-thresh-text">$0 / $250.00M to unlock Ascension</span>
+            <button id="btn-do-ascend" type="button" class="ascend-trigger-btn" disabled>🔮 Ascend Now</button>
+          </div>
+        </div>
+        <h3 class="ascend-tree-title">Permanent Ascension Skill Tree (8 Perks • Kept Forever!)</h3>
+        <div id="ascend-perks-grid" class="ascend-perks-grid"></div>
       </div>
     </div>
 
@@ -340,7 +386,7 @@
             <li><kbd>R</kbd> — Rotate machine/pipe preview 90°</li>
             <li><kbd>X</kbd> — Pick up / refund machine under crosshair</li>
             <li><kbd>C</kbd> — Toggle 1st Person / 3rd Person Builder View</li>
-            <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell</li>
+            <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell &nbsp;|&nbsp; <kbd>K</kbd> — Ascend</li>
             <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
             <li><kbd>N</kbd> — Live Minimap &nbsp;|&nbsp; <kbd>P</kbd> — Drop Squad Waypoint &nbsp;|&nbsp; <kbd>V</kbd> — Quick-Say &nbsp;|&nbsp; <kbd>F</kbd> — Enter/Exit Vehicle</li>
           </ul>
@@ -351,7 +397,7 @@
     <!-- START OVERLAY -->
     <div id="start-overlay">
       <div class="start-card">
-        <div class="start-badge">6 DIG SITES • 90+ UPGRADES • PBR + HDRI</div>
+        <div class="start-badge">10.0 • PRESTIGE • MEGA-MONUMENTS • LIVE EVENTS</div>
         <h1 class="start-title">HYDRO <span>DIG</span></h1>
         <p class="start-desc">
           Carve deep layered pits across <strong>6 distinct 3D biomes</strong>, pan river gold, rig pressurized water pipes,

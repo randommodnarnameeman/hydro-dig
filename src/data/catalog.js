@@ -41,6 +41,7 @@ export const DIG_SITES = [
     icon: '🏜️',
     price: 2500,
     mult: 1.65,
+    gate: { prevSite: 'riverbank', dig: 12, machines: 4 },
     baseMaxDepth: 7,
     gridHalf: 6,
     gridLabel: '13×13',
@@ -74,6 +75,7 @@ export const DIG_SITES = [
     icon: '💚',
     price: 9500,
     mult: 2.4,
+    gate: { prevSite: 'sunset_clay', dig: 20, machines: 8 },
     baseMaxDepth: 8,
     gridHalf: 7,
     gridLabel: '15×15',
@@ -107,6 +109,7 @@ export const DIG_SITES = [
     icon: '🌋',
     price: 28000,
     mult: 3.6,
+    gate: { prevSite: 'emerald_canyon', dig: 28, machines: 12 },
     baseMaxDepth: 9,
     gridHalf: 8,
     gridLabel: '17×17',
@@ -140,6 +143,7 @@ export const DIG_SITES = [
     icon: '❄️',
     price: 85000,
     mult: 5.5,
+    gate: { prevSite: 'volcanic_basalt', dig: 36, machines: 16 },
     baseMaxDepth: 10,
     gridHalf: 9,
     gridLabel: '19×19',
@@ -173,6 +177,7 @@ export const DIG_SITES = [
     icon: '🌌',
     price: 240000,
     mult: 9.0,
+    gate: { prevSite: 'frost_glacier', dig: 45, machines: 20 },
     baseMaxDepth: 12,
     gridHalf: 10,
     gridLabel: '21×21',
@@ -225,6 +230,7 @@ export const RESOURCES = {
   cryon:      { id: 'cryon',      name: 'Cryon Crystal',  short: 'Cryon',    color: 0x7dd3fc, metal: 0.9,  rough: 0.1,  value: 3900,  tier: 4, kind: 'ore',    smeltsTo: 'cryon_bar',    emissive: 0x0284c7, icon: '❄️' },
   void_shard: { id: 'void_shard', name: 'Void Shard',     short: 'Void',     color: 0x9333ea, metal: 0.45, rough: 0.05, value: 6800,  tier: 5, kind: 'gem',    polishesTo: 'cut_void',     emissive: 0x7e22ce, icon: '🔮' },
   solarite:   { id: 'solarite',   name: 'Solarite Core',  short: 'Solarite', color: 0xfde047, metal: 0.98, rough: 0.08, value: 11500, tier: 5, kind: 'ore',    smeltsTo: 'solarite_bar', emissive: 0xf59e0b, icon: '☀️' },
+  meteor_ore: { id: 'meteor_ore', name: 'Meteor Star-Ore', short: 'Star-Ore', color: 0xfef08a, metal: 0.88, rough: 0.08, value: 8500, tier: 5, kind: 'gem', emissive: 0xf97316, icon: '☄️' },
 
   // Smelted bars
   copper_bar:   { id: 'copper_bar',   name: 'Copper Ingot',   short: 'Cu Bar',   color: 0xe37d44, metal: 0.92, rough: 0.2,  value: 32,    tier: 0, kind: 'bar', icon: '🟧' },
@@ -890,8 +896,200 @@ export function formatMoney(n) {
   if (!Number.isFinite(raw)) return '$0';
   const sign = raw < 0 ? '-' : '';
   const abs = Math.floor(Math.abs(raw));
-  if (abs >= 999_995_000) return sign + '$' + (abs / 1_000_000_000).toFixed(2) + 'B';
-  if (abs >= 999_950) return sign + '$' + (abs / 1_000_000).toFixed(2) + 'M';
+  const tiers = [
+    [1e21, 'Sx'],
+    [1e18, 'Qi'],
+    [1e15, 'Qa'],
+    [1e12, 'T'],
+    [1e9, 'B'],
+    [1e6, 'M'],
+  ];
+  for (let i = 0; i < tiers.length; i++) {
+    const [val, suffix] = tiers[i];
+    if (abs >= val * 0.999995) {
+      return sign + '$' + (abs / val).toFixed(2) + suffix;
+    }
+  }
   if (abs >= 100_000) return sign + '$' + (abs / 1000).toFixed(1) + 'K';
   return sign + '$' + abs.toLocaleString('en-US');
 }
+
+// ==================== 10.0 PROGRESSION: ASCENSION, SITE GATES, MONUMENTS & EVENTS ====================
+
+export const ASCENSION_THRESHOLD = 250_000_000; // $250M lifetime run earnings unlocks 1st Ascension
+
+export const ASCENSION_PERKS = [
+  {
+    id: 'shard_fortune',
+    name: 'Shard Fortune',
+    icon: '🔮',
+    maxLevel: 10,
+    baseCost: 2,
+    costMult: 1.8,
+    effect: '+25% Hydro Shards per level',
+    desc: 'Channel richer astral energy whenever you Ascend for bigger shard payouts.',
+  },
+  {
+    id: 'starter_kit',
+    name: 'Starter Drill Kit',
+    icon: '🔩',
+    maxLevel: 5,
+    baseCost: 2,
+    costMult: 2.0,
+    effect: '+$1.5K, +1 Drill & +4 Pipes / lv',
+    desc: 'Start every new Prestige run with bonus cash, Ram Drills & Straight Pipes ready to place!',
+  },
+  {
+    id: 'hydro_surge',
+    name: 'Hydro Surge',
+    icon: '💧',
+    maxLevel: 10,
+    baseCost: 2,
+    costMult: 1.75,
+    effect: '+25% ALL Sell Value per level',
+    desc: 'Permanent multiplicative boost to every ore, ingot, gem, and auto-seller payout.',
+  },
+  {
+    id: 'overclock_core',
+    name: 'Overclock Core',
+    icon: '⚡',
+    maxLevel: 10,
+    baseCost: 3,
+    costMult: 1.8,
+    effect: '+20% Machine Speed per level',
+    desc: 'Permanent super-charge accelerating every drill, washer, furnace, and polisher.',
+  },
+  {
+    id: 'auto_smelt',
+    name: 'Auto-Smelt Aura',
+    icon: '🔥',
+    maxLevel: 8,
+    baseCost: 3,
+    costMult: 1.9,
+    effect: '+20% Forge & Gem Purity / lv',
+    desc: 'Intensifies every ingot and polished gem value multiplier permanently across runs.',
+  },
+  {
+    id: 'turbo_vehicles',
+    name: 'Turbo Vehicles',
+    icon: '🛸',
+    maxLevel: 5,
+    baseCost: 3,
+    costMult: 2.0,
+    effect: '+20% Speed & +2m Scoop / lv',
+    desc: 'Boosts prospector & Aether vehicle speed plus widens your ore vacuum scoop radius!',
+  },
+  {
+    id: 'guild_contracts',
+    name: 'Guild Contracts+',
+    icon: '📜',
+    maxLevel: 8,
+    baseCost: 2,
+    costMult: 1.85,
+    effect: '+35% Contract & +25% Mint / lv',
+    desc: 'Bigger contract bounty payouts and stronger passive Royal Mint / Guild Royalties.',
+  },
+  {
+    id: 'site_discount',
+    name: 'Site Discount',
+    icon: '🗺️',
+    maxLevel: 6,
+    baseCost: 3,
+    costMult: 1.9,
+    effect: '-10% Site & Upgrade Cost / lv',
+    desc: 'Permanent guild rebate reducing all dig site unlocks and shop upgrade prices.',
+  },
+];
+
+export function getAscensionPerk(id) {
+  return ASCENSION_PERKS.find((p) => p.id === id) || null;
+}
+
+export function getAscensionPerkCost(perk, currentLevel = 0) {
+  if (!perk) return 999999;
+  const lvl = Math.max(0, Math.floor(Number(currentLevel) || 0));
+  return Math.max(1, Math.round(perk.baseCost * Math.pow(perk.costMult || 1.8, lvl)));
+}
+
+export function calcPendingShards(runEarned, shardFortuneLvl = 0) {
+  const earned = Number(runEarned) || 0;
+  if (earned < ASCENSION_THRESHOLD) return 0;
+  const ratio = earned / ASCENSION_THRESHOLD;
+  const base = Math.max(3, Math.floor(3 * Math.pow(ratio, 0.38) * (1 + 0.25 * Math.log10(Math.max(1, ratio)))));
+  const fortuneMult = 1 + Math.max(0, Math.floor(Number(shardFortuneLvl) || 0)) * 0.25;
+  return Math.max(1, Math.floor(base * fortuneMult));
+}
+
+export function getSiteGateRequirement(site, prestige = 0) {
+  if (!site || !site.gate) return null;
+  const p = Math.max(0, Math.floor(Number(prestige) || 0));
+  const scale = Math.max(0.4, 1 - p * 0.12);
+  return {
+    prevSite: site.gate.prevSite,
+    dig: Math.max(4, Math.ceil(site.gate.dig * scale)),
+    machines: Math.max(2, Math.ceil(site.gate.machines * scale)),
+  };
+}
+
+export const MEGA_MONUMENTS = [
+  {
+    id: 'titan_obelisk',
+    name: 'Titan Drill Obelisk',
+    icon: '🔩',
+    target: 1_000_000_000, // $1B
+    reward: '+25% Ore Value',
+    desc: 'Colossal gilded drilling obelisk rising behind the claim plaza. Boosts every squad payout!',
+    color: '#fbbf24',
+  },
+  {
+    id: 'crystal_tower',
+    name: 'Crystal Hydro Tower',
+    icon: '💎',
+    target: 100_000_000_000, // $100B
+    reward: '+30% Machine Speed',
+    desc: 'Towering cyan prism spire surging pressurized hydro energy across every biome.',
+    color: '#38bdf8',
+  },
+  {
+    id: 'orbital_ring',
+    name: 'Orbital Trade Ring',
+    icon: '🛰️',
+    target: 10_000_000_000_000, // $10T
+    reward: '+50% Gem Luck',
+    desc: 'Giant spinning cosmic halo uniting every prospector under boosted rare gem odds.',
+    color: '#c084fc',
+  },
+  {
+    id: 'infinity_citadel',
+    name: 'Infinity Core Citadel',
+    icon: '🏛️',
+    target: 1_000_000_000_000_000, // $1Qa
+    reward: 'Grand Ascended Core + 2× All Payouts',
+    desc: 'Ultimate cooperative wonder! Radiates a permanent 2× payout aura for the whole squad.',
+    color: '#f472b6',
+  },
+];
+
+export const WORLD_EVENTS = {
+  meteor_shower: {
+    id: 'meteor_shower',
+    name: 'Meteor Shower',
+    icon: '☄️',
+    color: '#fb923c',
+    sub: 'Star-ores raining into your pit!',
+  },
+  golden_vein: {
+    id: 'golden_vein',
+    name: 'Golden Vein',
+    icon: '✨',
+    color: '#facc15',
+    sub: '2.5× Gem Luck across all biomes!',
+  },
+  hydro_flood: {
+    id: 'hydro_flood',
+    name: 'Hydro Flood',
+    icon: '🌊',
+    color: '#38bdf8',
+    sub: '2× Pipe PSI Surge everywhere!',
+  },
+};

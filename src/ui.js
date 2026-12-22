@@ -1,11 +1,17 @@
 import {
   DIG_SITES,
+  getDigSite,
   RESOURCES,
   SHOP_ITEMS,
   CONTRACTS,
   HOTBAR_TOOLS,
   getItemPrice,
   formatMoney,
+  ASCENSION_THRESHOLD,
+  ASCENSION_PERKS,
+  getAscensionPerkCost,
+  MEGA_MONUMENTS,
+  WORLD_EVENTS,
 } from './data/catalog.js';
 
 const CATEGORY_LABELS = {
@@ -81,6 +87,25 @@ export class GameUI {
     this._lastFocusEl = null;
     this.els = {
       cash: document.getElementById('hud-cash'),
+      prestigeBadge: document.getElementById('hud-prestige'),
+      btnAscend: document.getElementById('btn-ascend'),
+      ascendReadyDot: document.getElementById('ascend-ready-dot'),
+      ascendModal: document.getElementById('ascend-modal'),
+      ascendShardsBal: document.getElementById('ascend-shards-bal'),
+      ascendPrestigeBadge: document.getElementById('ascend-prestige-badge'),
+      ascendRunEarned: document.getElementById('ascend-run-earned'),
+      ascendPendingShards: document.getElementById('ascend-pending-shards'),
+      ascendSquadCount: document.getElementById('ascend-squad-count'),
+      ascendBarFill: document.getElementById('ascend-bar-fill'),
+      ascendThresholdText: document.getElementById('ascend-threshold-text'),
+      btnDoAscend: document.getElementById('btn-do-ascend'),
+      ascendPerksGrid: document.getElementById('ascend-perks-grid'),
+      worldEventBanner: document.getElementById('world-event-banner'),
+      weIcon: document.getElementById('we-icon'),
+      weName: document.getElementById('we-name'),
+      weTimer: document.getElementById('we-timer'),
+      weSub: document.getElementById('we-sub'),
+      shopFilterRow: document.querySelector('.shop-filter-row'),
       pressure: document.getElementById('hud-pressure'),
       machines: document.getElementById('hud-machines'),
       networth: document.getElementById('hud-networth'),
@@ -180,6 +205,19 @@ export class GameUI {
     document.getElementById('btn-shop').addEventListener('click', () => this.toggleModal('shop-modal'));
     const btnSites = document.getElementById('btn-sites');
     if (btnSites) btnSites.addEventListener('click', () => this.toggleModal('sites-modal'));
+    if (this.els.btnAscend) {
+      this.els.btnAscend.addEventListener('click', () => this.toggleModal('ascend-modal'));
+    }
+    if (this.els.btnDoAscend) {
+      this.els.btnDoAscend.addEventListener('click', () => {
+        const pending = game.getPendingShards?.() || 0;
+        if (pending <= 0) return;
+        const nextP = (game.state.prestige || 0) + 1;
+        if (confirm(`Ascend to Prestige P${nextP} for +${pending} Hydro Shards?\n\nCash, basic upgrades, dig site unlocks & placed machines reset. Your Hydro Shards, Ascension Perks & Co-op Mega-Monuments are KEPT FOREVER!`)) {
+          game.ascendNow();
+        }
+      });
+    }
     document.getElementById('btn-inventory').addEventListener('click', () => this.toggleModal('vault-modal'));
     document.getElementById('btn-sell-all').addEventListener('click', () => game.sellAllCarriedAndVault());
     document.getElementById('btn-camera').addEventListener('click', () => game.toggleCameraMode());
@@ -395,6 +433,7 @@ export class GameUI {
     el.classList.remove('hidden');
     if (id === 'shop-modal') this.renderShop();
     if (id === 'sites-modal') this.renderSites();
+    if (id === 'ascend-modal') this.syncAscendUI(this.game);
     if (id === 'vault-modal') this.renderVault();
     if (id === 'menu-modal') this.syncGfxUI(this.game);
     this._updateModalFlag();
@@ -542,6 +581,16 @@ export class GameUI {
     this._setText(this.els.cash, cashStr);
     this._setText(this.els.shopCash, cashStr);
     this._setText(this.els.sitesCash, cashStr);
+    const pLvl = Math.max(0, Math.floor(Number(game.state.prestige) || 0));
+    if (this.els.prestigeBadge) {
+      this.els.prestigeBadge.classList.toggle('hidden', pLvl <= 0);
+      if (pLvl > 0) this._setText(this.els.prestigeBadge, `P${pLvl}`);
+    }
+    if (this.els.ascendReadyDot) {
+      const ready = (game.getPendingShards?.() || 0) > 0;
+      this.els.ascendReadyDot.classList.toggle('hidden', !ready);
+      this.els.btnAscend?.classList.toggle('ascend-ready', ready);
+    }
     if (this.els.siteBtnLabel) {
       const cs = game.getCurrentSite ? game.getCurrentSite() : null;
       this._setText(this.els.siteBtnLabel, cs ? `${cs.short} · ${cs.mult}×` : 'Sites');
@@ -562,7 +611,8 @@ export class GameUI {
           } else {
             const curLvl = game.state.upgrades[item.id] || 0;
             const siteLocked = Boolean(item.requiresSite && !(game.state.unlockedSites || ['riverbank']).includes(item.requiresSite));
-            if (!siteLocked && curLvl < item.maxLevel && cash >= getItemPrice(item, curLvl)) affordable++;
+            const effPrice = game.getEffectiveItemPrice ? game.getEffectiveItemPrice(item, curLvl) : getItemPrice(item, curLvl);
+            if (!siteLocked && curLvl < item.maxLevel && cash >= effPrice) affordable++;
           }
         }
         const badgeText = affordable > 9 ? '9+' : String(affordable);
@@ -668,12 +718,18 @@ export class GameUI {
     if (this.els.menuModal && !this.els.menuModal.classList.contains('hidden')) {
       this.syncGfxUI(game);
     }
+    if (this.els.ascendModal && !this.els.ascendModal.classList.contains('hidden')) {
+      this.syncAscendUI(game);
+    }
+    this.syncWorldEventUI(game);
 
     // Keep open modals live-synced without DOM thrashing
     if (this.els.sitesModal && !this.els.sitesModal.classList.contains('hidden')) {
       const cashFloor = Math.floor(cash);
-      if (this._lastShopCash !== cashFloor) {
+      const dugKey = game.state.stats?.dirtDug || 0;
+      if (this._lastShopCash !== cashFloor || this._lastSiteDug !== dugKey) {
         this._lastShopCash = cashFloor;
+        this._lastSiteDug = dugKey;
         this.renderSites();
       }
     }
@@ -681,7 +737,8 @@ export class GameUI {
       const cashFloor = Math.floor(cash);
       if (this._lastShopCash !== cashFloor) {
         this._lastShopCash = cashFloor;
-        this._syncShopAffordability();
+        if (this.activeTab === 'monuments') this.renderShop();
+        else this._syncShopAffordability();
       }
     }
     if (this.els.vaultModal && !this.els.vaultModal.classList.contains('hidden')) {
@@ -811,7 +868,7 @@ export class GameUI {
       } else {
         const curLvl = game.state.upgrades[item.id] || 0;
         maxed = curLvl >= item.maxLevel;
-        price = getItemPrice(item, curLvl);
+        price = game.getEffectiveItemPrice ? game.getEffectiveItemPrice(item, curLvl) : getItemPrice(item, curLvl);
         btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatMoney(price)}`;
       }
 
@@ -840,10 +897,18 @@ export class GameUI {
     this.els.sitesGrid.innerHTML = '';
 
     for (const site of DIG_SITES) {
-      const isUnlocked = unlocked.includes(site.id);
+      const gs = game.getSiteGateStatus ? game.getSiteGateStatus(site.id) : {
+        unlocked: unlocked.includes(site.id),
+        gate: null,
+        gateMet: true,
+        effectivePrice: site.price,
+        canUnlock: game.state.cash >= site.price,
+      };
+      const isUnlocked = gs.unlocked;
       const isActive = curId === site.id;
-      const canAfford = game.state.cash >= site.price;
-      const deficit = Math.max(0, Math.ceil(site.price - game.state.cash));
+      const price = gs.effectivePrice;
+      const canAfford = game.state.cash >= price;
+      const deficit = Math.max(0, Math.ceil(price - game.state.cash));
       const ores = (site.specialty || [])
         .map((id) => {
           const r = RESOURCES[id];
@@ -851,15 +916,39 @@ export class GameUI {
         })
         .join('');
 
+      let gateHtml = '';
+      if (!isUnlocked && gs.gate) {
+        const prevSite = getDigSite(gs.gate.prevSite);
+        const digPct = Math.min(100, Math.round((gs.curDig / Math.max(1, gs.reqDig)) * 100));
+        const machPct = Math.min(100, Math.round((gs.curMachines / Math.max(1, gs.reqMachines)) * 100));
+        const digDone = gs.curDig >= gs.reqDig;
+        const machDone = gs.curMachines >= gs.reqMachines;
+        gateHtml = `
+          <div class="site-gate-box${gs.gateMet ? ' gate-met' : ''}">
+            <div class="gate-title">${gs.gateMet ? '✓' : '🔒'} Mastery Gate: ${this._escapeHtml(prevSite.short)}</div>
+            <div class="gate-row">
+              <span>${digDone ? '✓' : '⛏'} Dig ${Math.min(gs.curDig, gs.reqDig)} / ${gs.reqDig}</span>
+              <div class="gate-bar"><div class="gate-fill${digDone ? ' done' : ''}" style="width:${digPct}%"></div></div>
+            </div>
+            <div class="gate-row">
+              <span>${machDone ? '✓' : '⚙'} Build ${Math.min(gs.curMachines, gs.reqMachines)} / ${gs.reqMachines}</span>
+              <div class="gate-bar"><div class="gate-fill${machDone ? ' done' : ''}" style="width:${machPct}%"></div></div>
+            </div>
+          </div>
+        `;
+      }
+
       const card = document.createElement('div');
       card.className = `shop-card site-card${isActive ? ' owned site-active' : isUnlocked ? ' owned' : ''}`;
       const btnText = isActive
         ? '✓ Current Claim'
         : isUnlocked
           ? '🚀 Travel Here'
-          : canAfford
-            ? `Unlock ${formatMoney(site.price)}`
-            : `Unlock ${formatMoney(site.price)} (Need +${formatMoney(deficit)})`;
+          : !gs.gateMet
+            ? `Complete Mastery Gate • ${formatMoney(price)}`
+            : canAfford
+              ? `Unlock ${formatMoney(price)}`
+              : `Unlock ${formatMoney(price)} (Need +${formatMoney(deficit)})`;
       card.innerHTML = `
         <div>
           <div class="shop-card-top">
@@ -868,6 +957,7 @@ export class GameUI {
           </div>
           <div class="shop-name" style="margin-top:8px;">${this._escapeHtml(site.name)}</div>
           <div class="shop-desc" style="margin-top:4px;">${this._escapeHtml(site.desc)}</div>
+          ${gateHtml}
         </div>
         <div class="shop-stats">
           <span class="stat-chip">${this._escapeHtml(site.gridLabel || '11×11')} Pit</span>
@@ -877,7 +967,7 @@ export class GameUI {
           ${ores}
         </div>
         <div class="shop-card-footer">
-          <button type="button" class="buy-btn ${isActive ? 'maxed' : ''}" ${isActive || (!isUnlocked && !canAfford) ? 'disabled' : ''}>
+          <button type="button" class="buy-btn ${isActive ? 'maxed' : ''}" ${isActive || (!isUnlocked && (!gs.gateMet || !canAfford)) ? 'disabled' : ''}>
             ${this._escapeHtml(btnText)}
           </button>
         </div>
@@ -893,10 +983,137 @@ export class GameUI {
     }
   }
 
+  renderMonuments() {
+    if (!this.game || !this.els.shopGrid) return;
+    const game = this.game;
+    this.els.shopCount.textContent = `${MEGA_MONUMENTS.length} co-op wonders`;
+    this.els.shopGrid.innerHTML = '';
+
+    for (const def of MEGA_MONUMENTS) {
+      const entry = game.getMonumentEntry ? game.getMonumentEntry(def.id) : { donated: 0, target: def.target, completed: false };
+      const pct = Math.min(100, Math.round((entry.donated / Math.max(1, def.target)) * 100));
+      const rem = Math.max(0, def.target - entry.donated);
+      const canDonate = !entry.completed && (game.state.cash || 0) >= 1;
+      const card = document.createElement('div');
+      card.className = `shop-card monument-card${entry.completed ? ' monument-done' : ''}`;
+      card.innerHTML = `
+        <div>
+          <div class="shop-card-top">
+            <div class="shop-icon" aria-hidden="true">${this._escapeHtml(def.icon)}</div>
+            <span class="tier-badge tier-${entry.completed ? 4 : 3}">${entry.completed ? '✓ BUILT' : `${pct}%`}</span>
+          </div>
+          <div class="shop-name" style="margin-top:8px;">${this._escapeHtml(def.name)}</div>
+          <div class="shop-desc" style="margin-top:4px;">${this._escapeHtml(def.desc)}</div>
+          <div class="monument-progress-wrap">
+            <div class="monument-progress-head">
+              <span>${this._escapeHtml(formatMoney(entry.donated))} / ${this._escapeHtml(formatMoney(def.target))}</span>
+              <span style="color:#fde047;">${entry.completed ? 'ACTIVE!' : `Need ${this._escapeHtml(formatMoney(rem))}`}</span>
+            </div>
+            <div class="monument-bar"><div class="monument-bar-fill" style="width:${pct}%;background:${this._escapeHtml(def.color)}"></div></div>
+          </div>
+        </div>
+        <div class="shop-stats">
+          <span class="stat-chip reward-chip">★ ${this._escapeHtml(def.reward)}</span>
+          <span class="stat-chip">Squad Co-op</span>
+        </div>
+        <div class="monument-donate-row">
+          ${entry.completed
+            ? '<button type="button" class="buy-btn maxed" disabled>🏛 Permanent Aura Active!</button>'
+            : `
+              <button type="button" class="donate-btn" data-amt="10%" ${canDonate ? '' : 'disabled'}>Donate 10%</button>
+              <button type="button" class="donate-btn" data-amt="50%" ${canDonate ? '' : 'disabled'}>Donate 50%</button>
+              <button type="button" class="donate-btn primary" data-amt="max" ${canDonate ? '' : 'disabled'}>Donate MAX</button>
+            `}
+        </div>
+      `;
+      card.querySelectorAll('.donate-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          game.donateToMonument(def.id, btn.dataset.amt);
+        });
+      });
+      this.els.shopGrid.appendChild(card);
+    }
+  }
+
+  syncAscendUI(game) {
+    if (!game || !this.els.ascendPerksGrid) return;
+    const pLvl = Math.max(0, Math.floor(Number(game.state.prestige) || 0));
+    const shards = Math.max(0, Math.floor(Number(game.state.hydroShards) || 0));
+    const runEarned = Math.max(0, Number(game.state.totalEarned) || 0);
+    const pending = game.getPendingShards ? game.getPendingShards() : 0;
+    const squadAsc = Math.max(0, Math.floor(Number(game.mp?.teamAscensions) || 0));
+    const pct = Math.min(100, Math.round((runEarned / ASCENSION_THRESHOLD) * 100));
+
+    this._setText(this.els.ascendShardsBal, String(shards));
+    this._setText(this.els.ascendPrestigeBadge, `P${pLvl}`);
+    this._setText(this.els.ascendRunEarned, formatMoney(runEarned));
+    this._setText(this.els.ascendPendingShards, `+${pending} 🔮`);
+    this._setText(this.els.ascendSquadCount, String(squadAsc));
+    if (this.els.ascendBarFill) this.els.ascendBarFill.style.width = `${pct}%`;
+    this._setText(
+      this.els.ascendThresholdText,
+      pending > 0
+        ? `Ready! Ascend now for +${pending} Hydro Shards (+25% base sell aura per Prestige!)`
+        : `${formatMoney(runEarned)} / ${formatMoney(ASCENSION_THRESHOLD)} run earnings to unlock Ascension`
+    );
+    if (this.els.btnDoAscend) {
+      this.els.btnDoAscend.disabled = pending <= 0;
+      this.els.btnDoAscend.textContent = pending > 0 ? `🔮 Ascend (+${pending} Shards)` : '🔮 Ascend Locked ($250M)';
+    }
+
+    this.els.ascendPerksGrid.innerHTML = '';
+    for (const perk of ASCENSION_PERKS) {
+      const cur = game.getAscensionPerkLevel ? game.getAscensionPerkLevel(perk.id) : 0;
+      const maxed = cur >= perk.maxLevel;
+      const cost = getAscensionPerkCost(perk, cur);
+      const canBuy = !maxed && shards >= cost;
+      const card = document.createElement('div');
+      card.className = `perk-card${cur > 0 ? ' owned' : ''}`;
+      card.innerHTML = `
+        <div class="perk-top">
+          <span class="perk-icon" aria-hidden="true">${this._escapeHtml(perk.icon)}</span>
+          <span class="perk-lvl">Lv ${cur} / ${perk.maxLevel}</span>
+        </div>
+        <div class="perk-name">${this._escapeHtml(perk.name)}</div>
+        <div class="perk-effect">${this._escapeHtml(perk.effect)}</div>
+        <div class="perk-desc">${this._escapeHtml(perk.desc)}</div>
+        <button type="button" class="buy-btn${maxed ? ' maxed' : ''}" ${canBuy ? '' : 'disabled'}>
+          ${maxed ? '★ MAXED' : `Upgrade • ${cost} 🔮`}
+        </button>
+      `;
+      const btn = card.querySelector('.buy-btn');
+      if (!maxed) btn.addEventListener('click', () => game.buyAscensionPerk(perk.id));
+      this.els.ascendPerksGrid.appendChild(card);
+    }
+  }
+
+  syncWorldEventUI(game) {
+    if (!this.els.worldEventBanner || !game) return;
+    const ev = game.activeWorldEvent;
+    const remSec = ev ? Math.max(0, Math.ceil((ev.endsAt - Date.now()) / 1000)) : 0;
+    const active = !!ev && remSec > 0 && !!WORLD_EVENTS[ev.id];
+    this.els.worldEventBanner.classList.toggle('hidden', !active);
+    if (!active) return;
+    const meta = WORLD_EVENTS[ev.id];
+    this._setText(this.els.weIcon, meta.icon);
+    this._setText(this.els.weName, meta.name.toUpperCase());
+    this._setText(this.els.weTimer, `${remSec}s`);
+    this._setText(this.els.weSub, meta.sub);
+    this.els.worldEventBanner.style.setProperty('--we-color', meta.color);
+  }
+
   renderShop() {
     if (!this.game) return;
     const game = this.game;
     this._lastShopCash = Math.floor(game.state.cash);
+
+    if (this.els.shopFilterRow) {
+      this.els.shopFilterRow.classList.toggle('hidden', this.activeTab === 'monuments' && !this.searchTerm);
+    }
+    if (this.activeTab === 'monuments' && !this.searchTerm) {
+      this.renderMonuments();
+      return;
+    }
 
     const list = SHOP_ITEMS.filter((item) => {
       const matchTab = this.searchTerm ? true : item.category === this.activeTab;
@@ -981,7 +1198,7 @@ export class GameUI {
         const curLvl = game.state.upgrades[item.id] || 0;
         maxed = curLvl >= item.maxLevel;
         owned = curLvl > 0;
-        price = getItemPrice(item, curLvl);
+        price = game.getEffectiveItemPrice ? game.getEffectiveItemPrice(item, curLvl) : getItemPrice(item, curLvl);
         btnLabel = maxed ? (item.maxLevel === 1 ? '✓ Unlocked' : '★ MAXED') : `Upgrade ${formatMoney(price)}`;
         if (item.maxLevel > 1) {
           extraMeta = `<span class="stat-chip">Lv ${this._escapeHtml(curLvl)} / ${this._escapeHtml(item.maxLevel)}</span>`;
@@ -1112,9 +1329,13 @@ export class GameUI {
     }
 
     const s = game.state.stats;
+    const builtMonuments = MEGA_MONUMENTS.filter((m) => game.isMonumentCompleted?.(m.id)).length;
     this.els.vaultStats.innerHTML = `
+      <div class="stat-row"><span>Prestige / Shards</span><b>P${this._escapeHtml(game.state.prestige || 0)} • 🔮 ${this._escapeHtml(game.state.hydroShards || 0)}</b></div>
       <div class="stat-row"><span>Vault Value</span><b>${this._escapeHtml(formatMoney(sellableTotal))}</b></div>
-      <div class="stat-row"><span>Total Earned</span><b>${this._escapeHtml(formatMoney(game.state.totalEarned))}</b></div>
+      <div class="stat-row"><span>Run Earned</span><b>${this._escapeHtml(formatMoney(game.state.totalEarned))}</b></div>
+      <div class="stat-row"><span>Lifetime Peak</span><b>${this._escapeHtml(formatMoney(game.state.lifetimeEarnings || game.state.totalEarned))}</b></div>
+      <div class="stat-row"><span>Mega-Monuments Built</span><b>${builtMonuments} / ${MEGA_MONUMENTS.length}</b></div>
       <div class="stat-row"><span>Dirt Excavated</span><b>${this._escapeHtml(s.dirtDug || 0)}</b></div>
       <div class="stat-row"><span>Pans &amp; Clumps Washed</span><b>${this._escapeHtml(s.itemsWashed || 0)}</b></div>
       <div class="stat-row"><span>Ores Smelted</span><b>${this._escapeHtml(s.itemsSmelted || 0)}</b></div>

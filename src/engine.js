@@ -13,6 +13,14 @@ import {
   getShopItem,
   getItemPrice,
   formatMoney,
+  ASCENSION_THRESHOLD,
+  ASCENSION_PERKS,
+  getAscensionPerk,
+  getAscensionPerkCost,
+  calcPendingShards,
+  getSiteGateRequirement,
+  MEGA_MONUMENTS,
+  WORLD_EVENTS,
 } from './data/catalog.js';
 import { createTextures } from './textures.js';
 import {
@@ -184,6 +192,15 @@ export class HydroDigGame {
     this.decorGroups = {};
     this.maxPressure = 0;
 
+    // 10.0: Live World Events & 3D Mega-Monuments
+    this.activeWorldEvent = null; // { id, name, endsAt }
+    this._eventTimerAccum = 0;
+    this._offlineEventCooldown = 210; // solo player sees first gentle event ~3.5 min in
+    this._meteorTimer = 0;
+    this._monumentsGroup = new THREE.Group();
+    this._monumentsGroup.name = 'hydro-mega-monuments';
+    this._monumentObjs = {};
+
     // Graphics preset, FPS monitor & adaptive auto-downgrade
     this.gfxMode = 'auto';
     try {
@@ -230,6 +247,8 @@ export class HydroDigGame {
     this._buildGhostPreview();
     this._biomePropsGroup = new THREE.Group();
     this.scene.add(this._biomePropsGroup);
+    this.scene.add(this._monumentsGroup);
+    this._buildMegaMonuments();
     this._applySiteAtmosphere(this.getCurrentSite(), true);
     this._placeStarterSetup();
     this.mp = new HydroMultiplayer(this);
@@ -297,6 +316,13 @@ export class HydroDigGame {
       sites: {},
       cellDepths: {},
       placedMachines: [],
+      // 10.0 Multi-Day Progression
+      prestige: 0,
+      hydroShards: 0,
+      ascensionPerks: {},
+      lifetimeEarnings: 220,
+      siteStats: {}, // siteId -> { dug, placed }
+      monuments: {}, // id -> { donated, completed } or number
     };
   }
 
@@ -1464,16 +1490,24 @@ export class HydroDigGame {
     if (!Array.isArray(this.state.unlockedSites)) this.state.unlockedSites = ['riverbank'];
 
     if (!this.state.unlockedSites.includes(site.id)) {
-      if (this.state.cash < site.price) {
-        this._logEconomy('denied', { item: `Site: ${site.name}`, cost: site.price, shortfall: site.price - this.state.cash });
+      const gs = this.getSiteGateStatus(site.id);
+      if (!gs.gateMet) {
+        const prevName = getDigSite(gs.gate.prevSite).short;
         this.sound.playError();
-        this.ui.toast(`Need ${formatMoney(site.price)} to unlock ${site.name}!`, 'error');
+        this.ui.toast(`🔒 Master ${prevName} first: Dig ${gs.curDig}/${gs.reqDig} & Place ${gs.curMachines}/${gs.reqMachines} machines!`, 'error');
         return;
       }
-      this.state.cash -= site.price;
+      const price = gs.effectivePrice;
+      if (this.state.cash < price) {
+        this._logEconomy('denied', { item: `Site: ${site.name}`, cost: price, shortfall: price - this.state.cash });
+        this.sound.playError();
+        this.ui.toast(`Need ${formatMoney(price)} to unlock ${site.name}!`, 'error');
+        return;
+      }
+      this.state.cash -= price;
       this.state.unlockedSites.push(site.id);
-      this.mp?.notifyCashDelta(-site.price, `site:${site.name}`);
-      this._logEconomy('buy', { item: `Site: ${site.name}`, cost: site.price, category: 'site' });
+      this.mp?.notifyCashDelta(-price, `site:${site.name}`);
+      this._logEconomy('buy', { item: `Site: ${site.name}`, cost: price, category: 'site' });
       this._trackMetric('sitesUnlocked', this.state.unlockedSites.length, true);
       this.sound.playBuy();
       this.ui.toast(`Unlocked ${site.icon} ${site.name}!`, 'gold');
@@ -1484,6 +1518,7 @@ export class HydroDigGame {
       this.state.currentSite = site.id;
       this._loadSiteFromMap(site.id);
       this._applySiteAtmosphere(site, false);
+      this._positionMegaMonumentsForSite(site);
       this.player.x = 0;
       const b = this.getPitBounds(site);
       this.player.z = -b.edge + 4.5;
@@ -1766,7 +1801,7 @@ export class HydroDigGame {
       }
       const cur = this.state.upgrades[item.id] || 0;
       if (cur >= item.maxLevel) return;
-      const price = getItemPrice(item, cur);
+      const price = this.getEffectiveItemPrice(item, cur);
       if (this.state.cash < price) {
         this._logEconomy('denied', { item: `${item.name} Lv${cur + 1}`, cost: price, shortfall: price - this.state.cash });
         this.sound.playError();
@@ -1989,7 +2024,489 @@ export class HydroDigGame {
     this.playerLight.intensity = lvl >= 2 ? (isNight ? 36 : 16) : (isNight ? 18 : 0);
   }
 
-  // ==================== MULTIPLIERS & FORMULAS ====================
+  // ==================== MULTIPLIERS, ASCENSION, MONUMENTS & EVENTS (10.0) ====================
+  getAscensionPerkLevel(id) {
+    return Math.max(0, Math.floor(Number(this.state?.ascensionPerks?.[id]) || 0));
+  }
+
+  getSiteDiscountFactor() {
+    const lvl = this.getAscensionPerkLevel('site_discount');
+    return Math.max(0.4, 1 - lvl * 0.1);
+  }
+
+  getEffectiveItemPrice(item, currentLevel = 0) {
+    const base = getItemPrice(item, currentLevel);
+    if (!item || item.placeable || item.category === 'tools') return base;
+    return Math.max(1, Math.round(base * this.getSiteDiscountFactor()));
+  }
+
+  _trackSiteStat(siteId, field, delta = 1) {
+    const id = siteId || this.state?.currentSite || 'riverbank';
+    if (!this.state.siteStats) this.state.siteStats = {};
+    if (!this.state.siteStats[id]) this.state.siteStats[id] = { dug: 0, placed: 0 };
+    this.state.siteStats[id][field] = (this.state.siteStats[id][field] || 0) + delta;
+  }
+
+  getSiteGateStatus(siteId) {
+    const site = getDigSite(siteId);
+    const unlocked = Array.isArray(this.state?.unlockedSites) ? this.state.unlockedSites : ['riverbank'];
+    const isUnlocked = unlocked.includes(site.id);
+    const discount = this.getSiteDiscountFactor();
+    const effectivePrice = Math.max(0, Math.round((site.price || 0) * discount));
+    const req = getSiteGateRequirement(site, this.state?.prestige || 0);
+    if (isUnlocked || !req) {
+      return {
+        unlocked: isUnlocked,
+        gate: req,
+        reqDig: req?.dig || 0,
+        reqMachines: req?.machines || 0,
+        curDig: req?.dig || 0,
+        curMachines: req?.machines || 0,
+        gateMet: true,
+        effectivePrice,
+        canUnlock: !isUnlocked && (this.state?.cash || 0) >= effectivePrice,
+      };
+    }
+    const prevStats = this.state?.siteStats?.[req.prevSite] || { dug: 0, placed: 0 };
+    const prevSiteSaved = this.state?.sites?.[req.prevSite];
+    const savedMachines = Array.isArray(prevSiteSaved?.placedMachines) ? prevSiteSaved.placedMachines.length : 0;
+    const liveMachines = this.state?.currentSite === req.prevSite ? this.machines.size : savedMachines;
+    const savedDugCells = prevSiteSaved?.cellDepths ? Object.keys(prevSiteSaved.cellDepths).length : 0;
+    const liveDugCells = this.state?.currentSite === req.prevSite
+      ? Array.from(this.cells.values()).filter((c) => c.depth > 0).length
+      : savedDugCells;
+    const curDig = Math.max(Math.floor(prevStats.dug || 0), liveDugCells);
+    const curMachines = Math.max(Math.floor(prevStats.placed || 0), liveMachines);
+    const gateMet = curDig >= req.dig && curMachines >= req.machines;
+    return {
+      unlocked: false,
+      gate: req,
+      reqDig: req.dig,
+      reqMachines: req.machines,
+      curDig,
+      curMachines,
+      gateMet,
+      effectivePrice,
+      canUnlock: gateMet && (this.state?.cash || 0) >= effectivePrice,
+    };
+  }
+
+  // Smooth soft-cap prevents runaway multiplicative stacking so players experience all 6 sites!
+  _softCapMultiplier(raw) {
+    const r = Math.max(0.1, Number(raw) || 1);
+    if (r <= 12) return r;
+    if (r <= 100) return 12 + Math.pow(r - 12, 0.78) * 1.45;
+    const at100 = 12 + Math.pow(88, 0.78) * 1.45;
+    return at100 + Math.pow(r - 100, 0.62) * 1.8;
+  }
+
+  getMonumentEntry(id) {
+    const raw = this.state?.monuments?.[id];
+    const def = MEGA_MONUMENTS.find((m) => m.id === id);
+    const target = def?.target || 1;
+    if (typeof raw === 'number') {
+      const donated = Math.max(0, Math.min(target, Math.floor(raw)));
+      return { id, target, donated, completed: donated >= target };
+    }
+    if (raw && typeof raw === 'object') {
+      const donated = Math.max(0, Math.min(target, Math.floor(Number(raw.donated) || 0)));
+      return { id, target, donated, completed: !!raw.completed || donated >= target };
+    }
+    return { id, target, donated: 0, completed: false };
+  }
+
+  isMonumentCompleted(id) {
+    return this.getMonumentEntry(id).completed;
+  }
+
+  getPendingShards() {
+    return calcPendingShards(this.state?.totalEarned || 0, this.getAscensionPerkLevel('shard_fortune'));
+  }
+
+  ascendNow() {
+    const pending = this.getPendingShards();
+    if (pending <= 0) {
+      this.sound.playError();
+      this.ui.toast(`Reach ${formatMoney(ASCENSION_THRESHOLD)} run earnings to Ascend!`, 'error');
+      return false;
+    }
+    this.sound.unlock();
+    this.mp?._flushAllPending?.();
+
+    const prevPrestige = Math.max(0, Math.floor(Number(this.state.prestige) || 0));
+    const nextPrestige = prevPrestige + 1;
+    const nextShards = Math.max(0, Math.floor(Number(this.state.hydroShards) || 0)) + pending;
+    const keptPerks = { ...(this.state.ascensionPerks || {}) };
+    const keptMonuments = { ...(this.state.monuments || {}) };
+    const nextLifetime = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned || 0);
+
+    const fresh = this._createDefaultState();
+    const kitLvl = Math.max(0, Math.floor(Number(keptPerks.starter_kit) || 0));
+    fresh.prestige = nextPrestige;
+    fresh.hydroShards = nextShards;
+    fresh.ascensionPerks = keptPerks;
+    fresh.monuments = keptMonuments;
+    fresh.lifetimeEarnings = nextLifetime;
+    fresh.cash = 220 + kitLvl * 1500;
+    fresh.totalEarned = fresh.cash;
+    fresh.stats.totalEarned = fresh.cash;
+    fresh.machineInventory = {
+      pipe_straight: 2 + kitLvl * 4,
+      ...(kitLvl > 0 ? { drill_t1: kitLvl } : {}),
+    };
+
+    this.state = fresh;
+
+    // Reset world entities to Riverbank starter state
+    for (const it of this.items) this.itemGroup.remove(it.mesh);
+    this.items = [];
+    this._clearHeldItem();
+    this.panDirt = [];
+    for (const m of this.machines.values()) this.machineGroup.remove(m.group);
+    this.machines.clear();
+    this._hoppers = [];
+    for (const d of this.helperDrones) this.scene.remove(d.mesh);
+    this.helperDrones = [];
+    for (const k of ['terrace', 'foundry', 'fence', 'lights', 'statue', 'core', 'skyport', 'obelisk', 'aurora', 'omega']) {
+      if (this.decorGroups[k]) {
+        this.scene.remove(this.decorGroups[k]);
+        delete this.decorGroups[k];
+      }
+    }
+    this.drivingVehicle = null;
+    if (this.vehicleMesh) {
+      this.scene.remove(this.vehicleMesh);
+      this.vehicleMesh = null;
+      this._vehicleTypeBuilt = null;
+    }
+
+    this._applySiteAtmosphere(this.getCurrentSite(), true);
+    this._rebuildDigGridForSite(this.getCurrentSite());
+    this._positionMegaMonumentsForSite(this.getCurrentSite());
+    this._placeStarterSetup();
+    this._updateMegaMonumentsVisuals();
+    this._recomputeWaterNetwork();
+    this._syncHotbarAndTools();
+    this._syncVehicleButton();
+    this.teleportToClaim();
+
+    this.mp?.notifyAscend?.(nextPrestige, pending);
+    this.saveGame();
+    this.sound.playFrenzy?.() || this.sound.playBuy();
+    this._spawnParticles(new THREE.Vector3(this.player.x, this.player.y + 1.5, this.player.z), 0xc084fc, 28, 6.2);
+    this.ui.toast(`🔮 ASCENDED to Prestige P${nextPrestige}! Earned +${pending} Hydro Shards!`, 'gold');
+    this.ui.syncAll(this);
+    this.ui.syncAscendUI?.(this);
+    return true;
+  }
+
+  buyAscensionPerk(perkId) {
+    const perk = getAscensionPerk(perkId);
+    if (!perk) return false;
+    const cur = this.getAscensionPerkLevel(perkId);
+    if (cur >= perk.maxLevel) return false;
+    const cost = getAscensionPerkCost(perk, cur);
+    if ((this.state.hydroShards || 0) < cost) {
+      this.sound.playError();
+      this.ui.toast(`Need ${cost} 🔮 Hydro Shards!`, 'error');
+      return false;
+    }
+    this.state.hydroShards -= cost;
+    if (!this.state.ascensionPerks) this.state.ascensionPerks = {};
+    this.state.ascensionPerks[perkId] = cur + 1;
+    this.sound.playBuy();
+    this.ui.toast(`✨ Upgraded ${perk.name} to Lv ${cur + 1}!`, 'gold');
+    this.saveGame();
+    this.ui.syncAll(this);
+    this.ui.syncAscendUI?.(this);
+    return true;
+  }
+
+  donateToMonument(id, rawAmount) {
+    const def = MEGA_MONUMENTS.find((m) => m.id === id);
+    if (!def) return false;
+    const entry = this.getMonumentEntry(id);
+    if (entry.completed) {
+      this.ui.toast(`${def.icon} ${def.name} is already complete!`, 'gold');
+      return false;
+    }
+    const rem = Math.max(0, def.target - entry.donated);
+    const cash = Math.max(0, Math.floor(this.state.cash || 0));
+    let amount = 0;
+    if (rawAmount === '10%') amount = Math.floor(cash * 0.1);
+    else if (rawAmount === '50%') amount = Math.floor(cash * 0.5);
+    else if (rawAmount === 'max') amount = cash;
+    else amount = Math.floor(Number(rawAmount) || 0);
+    amount = Math.max(0, Math.min(amount, cash, rem));
+    if (amount <= 0) {
+      this.sound.playError();
+      this.ui.toast('Need more cash to donate to this Mega-Monument!', 'error');
+      return false;
+    }
+    this.sound.unlock();
+    const isOnline = this.mp && this.mp.status === 'online';
+    if (isOnline) {
+      // Server performs atomic deduction from shared pool & broadcasts shared_sync + monuments_sync
+      this.mp.notifyMonumentDonate(id, amount);
+      this.ui.toast(`🏛 Donating ${formatMoney(amount)} to ${def.name}...`, 'aqua');
+      return true;
+    }
+    // Solo / offline fallback
+    this.state.cash = Math.max(0, this.state.cash - amount);
+    const nextDonated = Math.min(def.target, entry.donated + amount);
+    const completedNow = nextDonated >= def.target && !entry.completed;
+    if (!this.state.monuments) this.state.monuments = {};
+    this.state.monuments[id] = { id, donated: nextDonated, completed: nextDonated >= def.target };
+    this._updateMegaMonumentsVisuals();
+    this.saveGame();
+    if (completedNow) {
+      this.sound.playFrenzy?.() || this.sound.playBuy();
+      this.ui.toast(`🏛 MEGA-MONUMENT COMPLETE: ${def.name}! Reward: ${def.reward}!`, 'gold');
+    } else {
+      this.sound.playBuy();
+      this.ui.toast(`Donated ${formatMoney(amount)} to ${def.name}!`, 'aqua');
+    }
+    this.ui.syncAll(this);
+    if (this.ui.activeTab === 'monuments') this.ui.renderShop();
+    return true;
+  }
+
+  applyMonumentsSync(monuments, by = null, amount = 0, completedNow = null, silent = false) {
+    if (!monuments || typeof monuments !== 'object') return;
+    if (!this.state.monuments) this.state.monuments = {};
+    for (const def of MEGA_MONUMENTS) {
+      const m = monuments[def.id];
+      if (!m) continue;
+      if (typeof m === 'number') {
+        const d = Math.max(0, Math.min(def.target, Math.floor(m)));
+        this.state.monuments[def.id] = { id: def.id, donated: d, completed: d >= def.target };
+      } else if (typeof m === 'object') {
+        const d = Math.max(0, Math.min(def.target, Math.floor(Number(m.donated) || 0)));
+        this.state.monuments[def.id] = { id: def.id, donated: d, completed: !!m.completed || d >= def.target };
+      }
+    }
+    this._updateMegaMonumentsVisuals();
+    if (!silent && completedNow) {
+      const def = MEGA_MONUMENTS.find((x) => x.id === completedNow);
+      if (def) {
+        this.sound.playFrenzy?.() || this.sound.playBuy();
+        this.ui.toast(`🏛 SQUAD WONDER COMPLETE: ${def.name}! Permanent ${def.reward}!`, 'gold');
+      }
+    } else if (!silent && by && amount > 0) {
+      this.ui.toast(`🏛 ${by} donated ${formatMoney(amount)} to Mega-Monument!`, 'aqua');
+    }
+    this.ui.syncAll(this);
+    if (this.ui.activeTab === 'monuments' && this.ui.els?.shopModal && !this.ui.els.shopModal.classList.contains('hidden')) {
+      this.ui.renderShop();
+    }
+  }
+
+  _buildMegaMonuments() {
+    while (this._monumentsGroup.children.length) {
+      this._monumentsGroup.remove(this._monumentsGroup.children[0]);
+    }
+    this._monumentObjs = {};
+    const xOffsets = [-21, -7, 7, 21];
+    MEGA_MONUMENTS.forEach((def, idx) => {
+      const root = new THREE.Group();
+      root.position.set(xOffsets[idx], 0, 26);
+
+      const pad = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.2, 4.8, 0.7, 8),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.45 })
+      );
+      pad.position.y = 0.35;
+
+      const glowRing = new THREE.Mesh(
+        new THREE.TorusGeometry(4.0, 0.16, 10, 32),
+        new THREE.MeshStandardMaterial({
+          color: def.color,
+          emissive: def.color,
+          emissiveIntensity: 0.9,
+          roughness: 0.15,
+        })
+      );
+      glowRing.rotation.x = Math.PI / 2;
+      glowRing.position.y = 0.74;
+
+      const stage1 = new THREE.Group(); // 25% base plinth
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.6, 3.2, 3.2, 8),
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.32 })
+      );
+      plinth.position.y = 2.2;
+      stage1.add(plinth);
+
+      const stage2 = new THREE.Group(); // 50% rising body
+      const bodyGeo =
+        def.id === 'titan_obelisk' ? new THREE.CylinderGeometry(0.9, 2.2, 11, 4) :
+        def.id === 'crystal_tower' ? new THREE.OctahedronGeometry(2.3, 0) :
+        def.id === 'orbital_ring' ? new THREE.TorusGeometry(4.2, 0.52, 12, 36) :
+        new THREE.CylinderGeometry(1.8, 2.8, 12, 6);
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: def.color,
+        emissive: def.color,
+        emissiveIntensity: def.id === 'titan_obelisk' ? 0.35 : 0.75,
+        metalness: 0.85,
+        roughness: 0.18,
+      });
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.position.y = def.id === 'crystal_tower' ? 8.0 : def.id === 'orbital_ring' ? 9.5 : 8.5;
+      if (def.id === 'crystal_tower') body.scale.y = 2.3;
+      stage2.add(body);
+
+      const stage3 = new THREE.Group(); // 100% apex / halo / sky beam
+      const apex = new THREE.Mesh(
+        def.id === 'orbital_ring' ? new THREE.OctahedronGeometry(1.8, 0) : new THREE.TorusGeometry(3.2, 0.25, 10, 32),
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: def.color,
+          emissiveIntensity: 1.5,
+          metalness: 0.9,
+          roughness: 0.08,
+        })
+      );
+      apex.position.y = def.id === 'orbital_ring' ? 9.5 : 15.0;
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.42, 0.9, 32, 10, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: def.color,
+          transparent: true,
+          opacity: 0.18,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      beam.position.y = 22;
+      stage3.add(apex, beam);
+
+      root.add(pad, glowRing, stage1, stage2, stage3);
+      this._monumentsGroup.add(root);
+      this._monumentObjs[def.id] = { root, stage1, stage2, stage3, body, apex, glowRing };
+    });
+    this._positionMegaMonumentsForSite(this.getCurrentSite());
+    this._updateMegaMonumentsVisuals();
+  }
+
+  _positionMegaMonumentsForSite(site) {
+    const b = this.getPitBounds(site);
+    const zPos = b.edge + 15.5;
+    const xOffsets = [-22, -7.5, 7.5, 22];
+    MEGA_MONUMENTS.forEach((def, idx) => {
+      const obj = this._monumentObjs[def.id];
+      if (obj) obj.root.position.set(xOffsets[idx], 0, zPos);
+    });
+  }
+
+  _updateMegaMonumentsVisuals() {
+    for (const def of MEGA_MONUMENTS) {
+      const obj = this._monumentObjs[def.id];
+      if (!obj) continue;
+      const entry = this.getMonumentEntry(def.id);
+      const pct = entry.donated / Math.max(1, entry.target);
+      obj.stage1.visible = pct >= 0.05;
+      obj.stage2.visible = pct >= 0.35;
+      obj.stage3.visible = entry.completed || pct >= 0.999;
+      obj.glowRing.material.emissiveIntensity = entry.completed ? 1.8 : 0.35 + pct * 0.9;
+      if (obj.stage1.visible && !entry.completed) {
+        const s = Math.max(0.45, Math.min(1, 0.45 + pct * 0.55));
+        obj.stage1.scale.y = s;
+      } else {
+        obj.stage1.scale.y = 1;
+      }
+      if (obj.stage2.visible && !entry.completed) {
+        const s2 = Math.max(0.45, Math.min(1, (pct - 0.3) / 0.65));
+        obj.stage2.scale.setScalar(s2);
+      } else {
+        obj.stage2.scale.setScalar(1);
+      }
+    }
+  }
+
+  setWorldEvent(ev, showToast = true) {
+    const prevId = this.activeWorldEvent?.id || null;
+    if (ev && ev.id && WORLD_EVENTS[ev.id] && Number(ev.endsAt) > Date.now()) {
+      this.activeWorldEvent = {
+        id: ev.id,
+        name: ev.name || WORLD_EVENTS[ev.id].name,
+        endsAt: Number(ev.endsAt),
+      };
+      if (showToast && prevId !== ev.id) {
+        const meta = WORLD_EVENTS[ev.id];
+        this.ui.toast(`${meta.icon} WORLD EVENT: ${meta.name}! ${meta.sub}`, 'gold');
+        this.sound.playFrenzy?.();
+      }
+    } else {
+      this.activeWorldEvent = null;
+      if (showToast && prevId) {
+        this.ui.toast(`World Event ended — back to steady digging!`, 'aqua');
+      }
+    }
+    if (prevId === 'hydro_flood' || this.activeWorldEvent?.id === 'hydro_flood') {
+      this._recomputeWaterNetwork();
+    }
+    this.ui.syncWorldEventUI?.(this);
+  }
+
+  isWorldEventActive(id) {
+    if (!this.activeWorldEvent) return false;
+    if (Date.now() >= this.activeWorldEvent.endsAt) return false;
+    return !id || this.activeWorldEvent.id === id;
+  }
+
+  _updateWorldEvents(dt) {
+    // Expire finished event
+    if (this.activeWorldEvent && Date.now() >= this.activeWorldEvent.endsAt) {
+      this.setWorldEvent(null, true);
+    }
+
+    // Gentle offline/solo fallback timer so solo players experience events too!
+    const serverDrivesEvents = this.mp && this.mp.status === 'online' && this.mp.hasServerWorldEvent;
+    if (!this.activeWorldEvent && !serverDrivesEvents) {
+      this._offlineEventCooldown -= dt;
+      if (this._offlineEventCooldown <= 0) {
+        this._offlineEventCooldown = 270; // ~4.5 minutes between solo events
+        const ids = ['meteor_shower', 'golden_vein', 'hydro_flood'];
+        const pick = ids[Math.floor(Math.random() * ids.length)];
+        this.setWorldEvent({ id: pick, name: WORLD_EVENTS[pick].name, endsAt: Date.now() + 75_000 }, true);
+      }
+    }
+
+    // Animate Mega-Monuments gently
+    for (const def of MEGA_MONUMENTS) {
+      const obj = this._monumentObjs[def.id];
+      if (!obj) continue;
+      if (obj.stage2.visible) {
+        if (def.id === 'orbital_ring' || def.id === 'crystal_tower') obj.body.rotation.y += dt * 0.45;
+      }
+      if (obj.stage3.visible) {
+        obj.apex.rotation.y -= dt * 0.85;
+      }
+    }
+
+    // Meteor Shower: drop sparkling star-ores into the pit!
+    if (this.isWorldEventActive('meteor_shower')) {
+      this._meteorTimer -= dt;
+      if (this._meteorTimer <= 0) {
+        this._meteorTimer = 4.2;
+        const b = this.getPitBounds();
+        const mx = (Math.random() * 2 - 1) * (b.edge - 2.5);
+        const mz = (Math.random() * 2 - 1) * (b.edge - 2.5);
+        const res = Math.random() < 0.7 ? 'meteor_ore' : 'rainbow';
+        this._spawnItem(res, mx, 11.5, mz, (Math.random() - 0.5) * 1.5, -2.5, (Math.random() - 0.5) * 1.5, 1.35);
+        this._spawnParticles(new THREE.Vector3(mx, 2.0, mz), 0xfb923c, this._isMobilePerf ? 5 : 14, 4.8);
+        this._spawnPopup(new THREE.Vector3(mx, 2.8, mz), '☄️ STAR-ORE!', '#fde047');
+        this.sound.playGem();
+      }
+    }
+
+    this._eventTimerAccum += dt;
+    if (this._eventTimerAccum >= 0.25) {
+      this._eventTimerAccum = 0;
+      if (this.activeWorldEvent) this.ui.syncWorldEventUI?.(this);
+    }
+  }
+
   getSellMultiplier() {
     const mkt = this.state.upgrades.upg_market || 0;
     const siteComp = this.state.upgrades.upg_site_yield || 0;
@@ -1999,18 +2516,27 @@ export class HydroDigGame {
       if (m.type === 'auto_contract') terminals++;
     }
     const termBoost = 1 + Math.min(5, terminals) * 0.35;
-    let mult = (1 + mkt * 0.14) * (1 + siteComp * 0.18) * siteMult * termBoost;
-    if (this.state.upgrades.world_foundry) mult *= 1.25;
-    if (this.state.upgrades.world_skyport) mult *= 1.35;
-    if (this.state.upgrades.decor_statue) mult *= 1.15;
-    if (this.state.upgrades.decor_core) mult *= 2.0;
-    if (this.state.upgrades.decor_omega) mult *= 3.0;
+    let baseMult = (1 + mkt * 0.14) * (1 + siteComp * 0.18) * siteMult * termBoost;
+    if (this.state.upgrades.world_foundry) baseMult *= 1.25;
+    if (this.state.upgrades.world_skyport) baseMult *= 1.35;
+    if (this.state.upgrades.decor_statue) baseMult *= 1.15;
+    if (this.state.upgrades.decor_core) baseMult *= 2.0;
+    if (this.state.upgrades.decor_omega) baseMult *= 3.0;
+    // Soft-cap runaway basic stacking so players experience all 6 biomes smoothly
+    let mult = this._softCapMultiplier(baseMult);
+    // Permanent Prestige / Ascension / Monument / Co-op bonuses apply cleanly on top!
+    mult *= 1 + (this.state.prestige || 0) * 0.25;
+    mult *= 1 + this.getAscensionPerkLevel('hydro_surge') * 0.25;
+    if (this.isMonumentCompleted('titan_obelisk')) mult *= 1.25;
+    if (this.isMonumentCompleted('infinity_citadel')) mult *= 2.0;
     if (this.mp?.isFrenzyActive?.()) mult *= 2.0;
     return mult;
   }
 
   getForgeMultiplier() {
-    return 1 + (this.state.upgrades.upg_forge || 0) * 0.16;
+    const base = 1 + (this.state.upgrades.upg_forge || 0) * 0.16;
+    const aura = 1 + this.getAscensionPerkLevel('auto_smelt') * 0.2;
+    return base * aura;
   }
 
   getLuckMultiplier() {
@@ -2018,6 +2544,8 @@ export class HydroDigGame {
     if ((this.state.ownedTools.scanner || 0) >= 2) mult *= 1.15;
     if (this.state.upgrades.exp_terrace) mult *= 1.25;
     if (this.state.upgrades.decor_obelisk) mult *= 1.4;
+    if (this.isMonumentCompleted('orbital_ring')) mult *= 1.5;
+    if (this.isWorldEventActive('golden_vein')) mult *= 2.5;
     if (this.mp?.isFrenzyActive?.()) mult *= 2.0;
     return mult;
   }
@@ -2030,6 +2558,8 @@ export class HydroDigGame {
     const wrenchLvl = this.state.ownedTools.wrench || 0;
     if (wrenchLvl >= 3) mult *= 1.35;
     else if (wrenchLvl >= 2) mult *= 1.15;
+    mult *= 1 + this.getAscensionPerkLevel('overclock_core') * 0.2;
+    if (this.isMonumentCompleted('crystal_tower')) mult *= 1.3;
     return mult;
   }
 
@@ -2199,10 +2729,12 @@ export class HydroDigGame {
     const c = CONTRACTS[idx];
     const val = this.state.stats[c.metric] || 0;
     if (val >= c.target) {
-      const cMult = (1 + (this.state.upgrades.upg_contract_mult || 0) * 0.25) * (this._econRewardMult || 1);
+      const guildBoost = 1 + this.getAscensionPerkLevel('guild_contracts') * 0.35;
+      const cMult = (1 + (this.state.upgrades.upg_contract_mult || 0) * 0.25) * guildBoost * (this._econRewardMult || 1);
       const payout = Math.round(c.reward * cMult);
       this.state.cash += payout;
       this.state.totalEarned += payout;
+      this.state.lifetimeEarnings = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned);
       this.state.stats.totalEarned = this.state.totalEarned;
       this.state.contractIndex += 1;
       this.mp?.notifyCashDelta(payout, 'contract');
@@ -2259,6 +2791,7 @@ export class HydroDigGame {
       const finalTotal = Math.round(total * interestMult * (this._econRewardMult || 1));
       this.state.cash = Math.round((this.state.cash + finalTotal) * 100) / 100;
       this.state.totalEarned += finalTotal;
+      this.state.lifetimeEarnings = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned);
       // #11: Per-item deltas instead of vault_replace so concurrent teammate ores are never wiped
       for (const [resId, d] of soldDeltas) {
         this.mp?.notifyVaultDelta(resId, d);
@@ -2619,6 +3152,7 @@ export class HydroDigGame {
     if (type === 'hopper') this._hoppers.push(machineObj);
     if (!free) {
       this._trackMetric('machinesPlaced', 1);
+      this._trackSiteStat(this.state.currentSite, 'placed', 1);
     }
     this._recomputeWaterNetwork();
     this.markShadowDirty();
@@ -2683,7 +3217,8 @@ export class HydroDigGame {
   }
 
   _recomputeWaterNetwork() {
-    const pressureMult = 1 + (this.state.upgrades.upg_pressure || 0) * 0.2;
+    const floodMult = this.isWorldEventActive('hydro_flood') ? 2.0 : 1.0;
+    const pressureMult = (1 + (this.state.upgrades.upg_pressure || 0) * 0.2) * floodMult;
     const copperLvl = this.state.upgrades.upg_pipe_copper || 0;
     const lossFactor = Math.max(0.25, 1 - copperLvl * 0.15);
     const maxBoostCap = Math.max(1800, Math.round(1250 * pressureMult));
@@ -2923,6 +3458,7 @@ export class HydroDigGame {
     this.sound.playDig();
     this._spawnParticles(point, site.palette.dirtTint === 0xffffff ? 0x8b5a2b : site.palette.dirtTint, 10, 3.6);
     this._trackMetric('dirtDug', 1);
+    this._trackSiteStat(site.id, 'dug', 1);
 
     // Tougher strata progression: lower terrain once cumulative dig power breaks the layer!
     if (cell.depth < maxDepth) {
@@ -3005,6 +3541,7 @@ export class HydroDigGame {
       }
     }
     this._trackMetric('dirtDug', 1);
+    this._trackSiteStat(this.state.currentSite, 'dug', 1);
     this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.9, 0)), isCrit ? 'CRIT JACKPOT!' : bonus > 1 ? 'VEIN CRACKED!' : 'ORE!', isCrit ? '#f472b6' : '#ffe07d');
   }
 
@@ -3025,6 +3562,7 @@ export class HydroDigGame {
     this.sound.playDig();
     this._spawnParticles(point, 0x8b5a2b, 6, 2.2);
     this._trackMetric('dirtDug', 1);
+    this._trackSiteStat(this.state.currentSite, 'dug', 1);
     if (this.panDirt.length === cap) {
       this.ui.toast('Pan full! Head to the River to wash your haul!', 'aqua');
     }
@@ -3220,6 +3758,12 @@ export class HydroDigGame {
         sites: saved.sites && typeof saved.sites === 'object' ? { ...saved.sites } : {},
         cellDepths: { ...(saved.cellDepths || {}) },
         placedMachines: Array.isArray(saved.placedMachines) ? saved.placedMachines : [],
+        prestige: Math.max(0, Math.floor(Number(saved.prestige) || 0)),
+        hydroShards: Math.max(0, Math.floor(Number(saved.hydroShards) || 0)),
+        ascensionPerks: saved.ascensionPerks && typeof saved.ascensionPerks === 'object' ? { ...saved.ascensionPerks } : {},
+        lifetimeEarnings: Math.max(Number(saved.lifetimeEarnings) || 0, Number(saved.totalEarned) || 0),
+        siteStats: saved.siteStats && typeof saved.siteStats === 'object' ? { ...saved.siteStats } : {},
+        monuments: saved.monuments && typeof saved.monuments === 'object' ? { ...saved.monuments } : {},
       };
       if (!this.state.sites[this.state.currentSite]) {
         this.state.sites[this.state.currentSite] = {
@@ -3230,6 +3774,8 @@ export class HydroDigGame {
       this.state.stats.sitesUnlocked = Math.max(this.state.stats.sitesUnlocked || 1, this.state.unlockedSites.length);
       this._applySiteAtmosphere(this.getCurrentSite(), true);
       this._rebuildDigGridForSite(this.getCurrentSite());
+      this._positionMegaMonumentsForSite(this.getCurrentSite());
+      this._updateMegaMonumentsVisuals();
 
       // Clear starter loose items, held item, pan dirt & existing machines
       for (const it of this.items) this.itemGroup.remove(it.mesh);
@@ -3345,6 +3891,9 @@ export class HydroDigGame {
       } else if (code === 'KeyG') {
         e.preventDefault();
         this.ui.toggleModal('sites-modal');
+      } else if (code === 'KeyK') {
+        e.preventDefault();
+        this.ui.toggleModal('ascend-modal');
       } else if (code === 'KeyI' || code === 'Tab') {
         e.preventDefault();
         this.ui.toggleModal('vault-modal');
@@ -3610,6 +4159,7 @@ export class HydroDigGame {
     this._updateFactoryAmbience(dt);
     this._updatePopups(dt);
     this._updateGhostAndPrompt();
+    this._updateWorldEvents(dt);
     this.mp?.update(dt);
     this.minimap?.update(dt);
 
@@ -3620,9 +4170,11 @@ export class HydroDigGame {
       this.mintTimer += dt;
       if (this.mintTimer >= 1.0) {
         this.mintTimer -= 1.0;
-        const inc = Math.round((mintLvl * 24 + roiLvl * 85) * (this.getCurrentSite().mult || 1));
+        const guildMult = 1 + this.getAscensionPerkLevel('guild_contracts') * 0.25;
+        const inc = Math.round((mintLvl * 24 + roiLvl * 85) * (this.getCurrentSite().mult || 1) * guildMult);
         this.state.cash += inc;
         this.state.totalEarned += inc;
+        this.state.lifetimeEarnings = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned);
         this.mp?.notifyCashDelta(inc, 'mint');
         this._trackMetric('totalEarned', this.state.totalEarned, true);
       }
@@ -3670,8 +4222,9 @@ export class HydroDigGame {
       const moveZ = keyZ !== 0 ? keyZ : (this.touchMoveZ || 0);
       const sprint = this.keys['ShiftLeft'] || this.keys['ShiftRight'] ? 1.55 : 1.0;
       const boots = 1 + (this.state.upgrades.upg_boots || 0) * 0.1;
+      const turboLvl = this.getAscensionPerkLevel('turbo_vehicles');
       const vehMult = this.drivingVehicle === 'star_hauler' ? 2.75 : this.drivingVehicle === 'aether_buggy' ? 2.15 : 1.0;
-      const speed = 7.2 * sprint * boots * vehMult;
+      const speed = 7.2 * sprint * boots * vehMult * (1 + turboLvl * 0.2);
       const b = this.getPitBounds();
 
       if (Math.abs(moveX) > 0.02 || Math.abs(moveZ) > 0.02) {
@@ -3718,7 +4271,7 @@ export class HydroDigGame {
         for (const t of this._vehicleThrusters) {
           t.scale.setScalar(0.9 + Math.sin(this.elapsed * 14) * 0.12);
         }
-        const scoopR = this.drivingVehicle === 'star_hauler' ? 9.0 : 5.5;
+        const scoopR = (this.drivingVehicle === 'star_hauler' ? 9.0 : 5.5) + this.getAscensionPerkLevel('turbo_vehicles') * 2.0;
         let scooped = 0;
         const deltas = {};
         for (let i = this.items.length - 1; i >= 0; i--) {
@@ -4020,9 +4573,13 @@ export class HydroDigGame {
           }
         } else if ((m.type === 'auto_seller' || m.type === 'auto_seller_gold') && it.resId !== 'dirt') {
           const bonus = m.type === 'auto_seller_gold' ? 1.45 : 1.05;
-          const payout = Math.round(this.getItemValue(it.resId, it.valueMult || 1) * bonus * (this._econRewardMult || 1));
+          // Soft-cap extreme per-item machine compounding chains (hyper belt + sorter + synth loops)
+          const rawItemMult = Math.max(1, Number(it.valueMult) || 1);
+          const cappedItemMult = rawItemMult <= 4 ? rawItemMult : 4 + Math.pow(rawItemMult - 4, 0.72) * 1.15;
+          const payout = Math.round(this.getItemValue(it.resId, cappedItemMult) * bonus * (this._econRewardMult || 1));
           this.state.cash += payout;
           this.state.totalEarned += payout;
+          this.state.lifetimeEarnings = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned);
           this.mp?.notifyCashDelta(payout, m.type);
           this._logEconomy('earn', { amount: payout, source: m.type });
           this._trackMetric('itemsSold', 1);
@@ -4056,11 +4613,14 @@ export class HydroDigGame {
       }
 
       // Sell if tossed onto the Town Sell Scale!
+      const rawItemMult = Math.max(1, Number(it.valueMult) || 1);
+      const cappedItemMult = rawItemMult <= 4 ? rawItemMult : 4 + Math.pow(rawItemMult - 4, 0.72) * 1.15;
       const sp = this.sellPos || new THREE.Vector3(17.5, 0.8, 2.5);
       if (it.resId !== 'dirt' && Math.hypot(it.x - sp.x, it.z - sp.z) < 1.9) {
-        const payout = Math.round(this.getItemValue(it.resId, it.valueMult || 1) * (this._econRewardMult || 1));
+        const payout = Math.round(this.getItemValue(it.resId, cappedItemMult) * (this._econRewardMult || 1));
         this.state.cash += payout;
         this.state.totalEarned += payout;
+        this.state.lifetimeEarnings = Math.max(this.state.lifetimeEarnings || 0, this.state.totalEarned);
         this.mp?.notifyCashDelta(payout, 'sell_scale');
         this._logEconomy('earn', { amount: payout, source: 'sell_scale' });
         this._trackMetric('itemsSold', 1);

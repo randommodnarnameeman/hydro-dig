@@ -69,7 +69,17 @@ const MAX_RECONNECT_ATTEMPTS_BEFORE_SOLO = 2;
 function roundMoney(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.round(n * 100) / 100);
+  const clamped = Math.max(0, Math.min(1e18, n));
+  if (clamped >= 1e13) return Math.round(clamped);
+  return Math.round(clamped * 100) / 100;
+}
+
+function roundMoneyDelta(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-1e16, Math.min(1e16, n));
+  if (Math.abs(clamped) >= 1e13) return Math.round(clamped);
+  return Math.round(clamped * 100) / 100;
 }
 
 function sanitizeName(raw) {
@@ -482,6 +492,8 @@ export class HydroMultiplayer {
     this.goalMilestones = null;
     this.unlockedTrophies = [];
     this.frenzyUntil = 0;
+    this.teamAscensions = 0;
+    this.hasServerWorldEvent = false;
     this._pendingGoalDeltas = {};
     this._goalFlushTimer = null;
     this._frenzyTickAccum = 0;
@@ -1043,12 +1055,10 @@ export class HydroMultiplayer {
     this._send({ type: 'machine_remove', siteId: sid, key });
   }
 
-  // #11: Shared co-op economy pool with exact cent precision (1.2s batched flush for payouts!)
+  // #11: Shared co-op economy pool with exact cent precision below $10T (1.2s batched flush for payouts!)
   notifyCashDelta(delta, reason = '') {
     if (this._applyingShared) return;
-    const n = Number(delta);
-    if (!Number.isFinite(n)) return;
-    const d = Math.round(n * 100) / 100;
+    const d = roundMoneyDelta(delta);
     if (d === 0) return;
     const r = String(reason || '').slice(0, 48);
     // Negative deltas (buys/spends) flush pending payouts immediately first so ordering stays exact
@@ -1057,7 +1067,7 @@ export class HydroMultiplayer {
       this._send({ type: 'cash_delta', delta: d, reason: r });
       return;
     }
-    this._pendingCashDelta = Math.round((this._pendingCashDelta + d) * 100) / 100;
+    this._pendingCashDelta = roundMoneyDelta((this._pendingCashDelta || 0) + d);
     if (!this._pendingCashReason) this._pendingCashReason = r;
     else if (this._pendingCashReason !== r) this._pendingCashReason = 'batched_earn';
     if (!this._cashFlushTimer) {
@@ -1070,13 +1080,31 @@ export class HydroMultiplayer {
       clearTimeout(this._cashFlushTimer);
       this._cashFlushTimer = null;
     }
-    const total = Math.round((this._pendingCashDelta || 0) * 100) / 100;
+    const total = roundMoneyDelta(this._pendingCashDelta || 0);
     const reason = this._pendingCashReason || 'batched_earn';
     this._pendingCashDelta = 0;
     this._pendingCashReason = '';
     if (total !== 0 && this.status === 'online') {
       this._send({ type: 'cash_delta', delta: total, reason });
     }
+  }
+
+  // 10.0: Co-op Mega-Monuments & Prestige Counter
+  notifyMonumentDonate(id, amount) {
+    const cleanId = String(id || '').slice(0, 40);
+    const amt = Math.floor(Number(amount) || 0);
+    if (!cleanId || amt <= 0 || this.status !== 'online') return false;
+    this._flushCashDeltas();
+    return this._send({ type: 'monument_donate', id: cleanId, amount: Math.min(1e16, amt) });
+  }
+
+  notifyAscend(prestige, shards) {
+    if (this.status !== 'online') return false;
+    return this._send({
+      type: 'ascend_notify',
+      prestige: Math.max(1, Math.floor(Number(prestige) || 1)),
+      shards: Math.max(0, Math.floor(Number(shards) || 0)),
+    });
   }
 
   notifyVaultDelta(resId, delta) {
@@ -1484,7 +1512,7 @@ export class HydroMultiplayer {
     const batch = this._pendingGoalDeltas;
     this._pendingGoalDeltas = {};
     for (const [metric, delta] of Object.entries(batch)) {
-      const clamped = Math.max(1, Math.min(metric === 'earned' ? 500000 : 500, Math.floor(delta)));
+      const clamped = Math.max(1, Math.min(metric === 'earned' ? 100_000_000 : 500, Math.floor(delta)));
       if (clamped > 0 && this.status === 'online') {
         this._send({ type: 'team_goal_delta', metric, delta: clamped });
       }
@@ -1690,6 +1718,16 @@ export class HydroMultiplayer {
         if (msg.teamGoals && typeof msg.teamGoals === 'object') {
           this._applyTeamGoals(msg.teamGoals, false);
         }
+        if (msg.monuments && typeof msg.monuments === 'object') {
+          this.game.applyMonumentsSync?.(msg.monuments, null, 0, null, true);
+        }
+        if ('worldEvent' in msg) {
+          this.hasServerWorldEvent = true;
+          this.game.setWorldEvent?.(msg.worldEvent || null, false);
+        }
+        if (Number.isFinite(Number(msg.teamAscensions))) {
+          this.teamAscensions = Math.max(0, Math.floor(Number(msg.teamAscensions)));
+        }
         if (Array.isArray(msg.waypoints)) {
           for (const wp of msg.waypoints) this._addWaypoint(wp, true);
         }
@@ -1720,6 +1758,39 @@ export class HydroMultiplayer {
 
       case 'team_goals_sync': {
         this._applyTeamGoals(msg, true);
+        break;
+      }
+
+      case 'monuments_sync': {
+        if (msg.monuments && typeof msg.monuments === 'object') {
+          this.game.applyMonumentsSync?.(
+            msg.monuments,
+            msg.by || null,
+            Number(msg.amount) || 0,
+            msg.completedNow || null,
+            false
+          );
+        }
+        break;
+      }
+
+      case 'world_event_sync': {
+        this.hasServerWorldEvent = true;
+        this.game.setWorldEvent?.(msg.event || null, true);
+        break;
+      }
+
+      case 'ascend_sync': {
+        if (Number.isFinite(Number(msg.teamAscensions))) {
+          this.teamAscensions = Math.max(this.teamAscensions || 0, Math.floor(Number(msg.teamAscensions)));
+        }
+        if (msg.byId && msg.byId !== this.selfId) {
+          const nm = sanitizeName(msg.by) || 'A teammate';
+          const pLvl = Math.max(1, Math.floor(Number(msg.prestige) || 1));
+          this.game.ui?.toast?.(`🔮 ${nm} Ascended to P${pLvl}! Squad Ascensions: ${this.teamAscensions}`, 'gold');
+          this._pushSystem(`🔮 ${nm} Ascended to Prestige P${pLvl}!`);
+        }
+        this.game.ui?.syncAscendUI?.(this.game);
         break;
       }
 
