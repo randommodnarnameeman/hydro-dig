@@ -74,6 +74,9 @@ const SUGGEST_MAX_LEN = 280;
 const SUGGEST_MIN_LEN = 3;
 const VERSION_POLL_MS = 30_000;
 const VOTED_STORAGE_KEY = 'hydro_dig_votes_v1';
+const READ_NOTIFS_STORAGE_KEY = 'hydro_dig_read_notifs_v1';
+const AUTO_UPDATE_STORAGE_KEY = 'hydro_dig_auto_update_v1';
+const HOT_RESUME_STORAGE_KEY = 'hydro_hot_resume_v1';
 
 const SUGGEST_STATUS_LABELS = {
   open: 'Open',
@@ -83,9 +86,19 @@ const SUGGEST_STATUS_LABELS = {
 
 const RELEASE_NOTES = [
   {
-    version: 'v10.1',
+    version: 'v10.2',
     badge: 'LATEST',
     tone: 'live',
+    title: 'Auto-Mine (Z) & Notifications Bell Drawer',
+    items: [
+      'Added Auto-Mine ("Auto-Click") toggle button beside the hotbar, hotkey Z, and mobile ⚡ AUTO button — swings Shovel, Pickaxe & Pan on exact cooldown completion with a cyan pulse!',
+      'Added 🔔 Notifications Bell in the top HUD with a red unread badge, slide-out Live Improvements drawer listing releases & shipped player suggestions, plus Mark as Read / Mark All as Read persistence.',
+    ],
+  },
+  {
+    version: 'v10.1',
+    badge: 'LIVE',
+    tone: 'info',
     title: "Bllz's Community Fixes",
     items: [
       'Un-hid Quests / Contract card & MP widget cleanly below ← ARCADE, ECON · F4, and the top HUD bar across desktop, tablet & narrow screens.',
@@ -159,6 +172,19 @@ export class GameUI {
     this._voiceBaseText = '';
     this._hudLayoutObserver = null;
     this._hudRafId = 0;
+    // Notifications Bell Drawer state
+    this._notifOpen = false;
+    this._doneSuggestions = [];
+    this._doneLoaded = false;
+    this._readNotifIds = new Set();
+    try {
+      const rawRead = JSON.parse(localStorage.getItem(READ_NOTIFS_STORAGE_KEY) || '[]');
+      if (Array.isArray(rawRead)) {
+        rawRead.slice(-300).forEach((id) => {
+          if (typeof id === 'string' && id) this._readNotifIds.add(id);
+        });
+      }
+    } catch {}
     try {
       const rawVotes = JSON.parse(localStorage.getItem(VOTED_STORAGE_KEY) || '[]');
       if (Array.isArray(rawVotes)) {
@@ -167,13 +193,18 @@ export class GameUI {
         });
       }
     } catch {}
-    // Live Update Banner state
+    // Live Update Banner + Auto-Update Live state
     this._initialVersion = null;
     this._pendingUpdateVersion = null;
     this._dismissedUpdateVersion = null;
     this._versionPollTimer = null;
+    this._autoUpdateRetryTimer = null;
     this._updatingNow = false;
     this._onVersionVisibility = null;
+    this._autoUpdateLive = true;
+    try {
+      this._autoUpdateLive = localStorage.getItem(AUTO_UPDATE_STORAGE_KEY) !== '0';
+    } catch {}
     this.els = {
       cash: document.getElementById('hud-cash'),
       prestigeBadge: document.getElementById('hud-prestige'),
@@ -259,6 +290,14 @@ export class GameUI {
       startOverlay: document.getElementById('start-overlay'),
       btnContinue: document.getElementById('btn-continue'),
       btnSuggestions: document.getElementById('btn-suggestions'),
+      btnNotifications: document.getElementById('btn-notifications'),
+      notifBadge: document.getElementById('notif-badge'),
+      notifDrawer: document.getElementById('notifications-drawer'),
+      notifStatus: document.getElementById('notif-status'),
+      notifList: document.getElementById('notif-list'),
+      btnNotifMarkAll: document.getElementById('btn-notif-mark-all'),
+      btnNotifClose: document.getElementById('btn-notif-close'),
+      btnAutomine: document.getElementById('btn-automine'),
       btnControls: document.getElementById('btn-controls'),
       controlsModal: document.getElementById('controls-modal'),
       suggestionsModal: document.getElementById('suggestions-modal'),
@@ -281,6 +320,8 @@ export class GameUI {
       updateBanner: document.getElementById('update-banner'),
       btnUpdateRefresh: document.getElementById('btn-update-refresh'),
       btnUpdateLater: document.getElementById('btn-update-later'),
+      optAutoUpdate: document.getElementById('opt-auto-update'),
+      optAutoUpdateVal: document.getElementById('opt-auto-update-val'),
     };
   }
 
@@ -358,7 +399,11 @@ export class GameUI {
     if (this.els.btnSuggestions) {
       this.els.btnSuggestions.addEventListener('click', () => this.toggleModal('suggestions-modal'));
     }
+    if (this.els.btnAutomine) {
+      this.els.btnAutomine.addEventListener('click', () => game.toggleAutoMine?.());
+    }
     this._bindSuggestionsUI();
+    this._bindNotificationsUI();
     this._bindUpdateBanner();
     this._startVersionPolling();
     this._initHudLayoutObserver();
@@ -2071,19 +2116,276 @@ export class GameUI {
     }
   }
 
-  // ── Non-Disruptive Live Update Pipeline Banner ───────────────────────────
+  // ── Notifications Bell Drawer (Releases + Live Done Suggestions) ─────────
+  _bindNotificationsUI() {
+    if (this.els.btnNotifications) {
+      this.els.btnNotifications.addEventListener('click', () => {
+        this.setNotificationsOpen(!this._notifOpen);
+      });
+    }
+    if (this.els.btnNotifClose) {
+      this.els.btnNotifClose.addEventListener('click', () => this.setNotificationsOpen(false));
+    }
+    if (this.els.btnNotifMarkAll) {
+      this.els.btnNotifMarkAll.addEventListener('click', () => this.markAllNotificationsRead());
+    }
+    this.renderNotifications();
+    this._loadDoneSuggestionsForNotifications({ silent: true });
+  }
+
+  setNotificationsOpen(open) {
+    if (!this.els.notifDrawer) return;
+    const next = Boolean(open);
+    this._notifOpen = next;
+    this.els.notifDrawer.classList.toggle('hidden', !next);
+    if (this.els.btnNotifications) {
+      this.els.btnNotifications.setAttribute('aria-expanded', String(next));
+      this.els.btnNotifications.classList.toggle('active-toggle', next);
+    }
+    if (next) {
+      this.renderNotifications();
+      this._loadDoneSuggestionsForNotifications({ silent: this._doneLoaded });
+    }
+  }
+
+  _persistReadNotifs() {
+    try {
+      localStorage.setItem(READ_NOTIFS_STORAGE_KEY, JSON.stringify(Array.from(this._readNotifIds).slice(-300)));
+    } catch {}
+  }
+
+  _buildNotificationItems() {
+    const items = [];
+    for (const rn of RELEASE_NOTES) {
+      items.push({
+        id: `rel:${rn.version}`,
+        kind: 'release',
+        badge: rn.badge || 'RELEASE',
+        tone: rn.tone || 'info',
+        title: `${rn.version} — ${rn.title}`,
+        summary: rn.items.join(' • '),
+        items: rn.items,
+        note: '',
+        author: '',
+        time: '',
+      });
+    }
+    for (const s of this._doneSuggestions) {
+      const sid = String(s?.id || '');
+      if (!sid) continue;
+      items.push({
+        id: `sug:${sid}`,
+        kind: 'suggestion',
+        badge: 'LIVE!',
+        tone: 'live',
+        title: `${s.author || 'Miner'}'s Idea Shipped`,
+        summary: String(s.text || ''),
+        items: [],
+        note: String(s.note || ''),
+        author: String(s.author || 'Miner'),
+        time: this._formatRelativeTime(s.updatedAt || s.createdAt),
+      });
+    }
+    return items;
+  }
+
+  _syncNotifBadge() {
+    const items = this._buildNotificationItems();
+    const unread = items.reduce((cnt, it) => cnt + (this._readNotifIds.has(it.id) ? 0 : 1), 0);
+    if (this.els.notifBadge) {
+      if (unread > 0) {
+        this.els.notifBadge.textContent = unread > 99 ? '99+' : String(unread);
+        this.els.notifBadge.classList.remove('hidden');
+      } else {
+        this.els.notifBadge.classList.add('hidden');
+      }
+    }
+    if (this.els.btnNotifications) {
+      this.els.btnNotifications.setAttribute(
+        'aria-label',
+        unread > 0 ? `Open Notifications (${unread} unread)` : 'Open Notifications'
+      );
+    }
+    if (this.els.btnNotifMarkAll) {
+      this.els.btnNotifMarkAll.disabled = unread === 0;
+    }
+  }
+
+  markNotificationRead(id) {
+    if (!id) return;
+    this._readNotifIds.add(String(id));
+    this._persistReadNotifs();
+    this.renderNotifications();
+  }
+
+  markAllNotificationsRead() {
+    const items = this._buildNotificationItems();
+    for (const it of items) this._readNotifIds.add(it.id);
+    this._persistReadNotifs();
+    this.renderNotifications();
+    this.toast('✓ All notifications marked as read', 'aqua');
+  }
+
+  async _loadDoneSuggestionsForNotifications({ silent = false } = {}) {
+    if (typeof fetch !== 'function') return;
+    if (!silent && this.els.notifStatus) {
+      this.els.notifStatus.className = 'notif-status info';
+      this.els.notifStatus.textContent = 'Checking live shipped ideas...';
+    }
+    try {
+      const res = await fetch('/api/hydro/suggestions?status=done', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && Array.isArray(data.suggestions)) {
+        this._doneSuggestions = data.suggestions;
+        this._doneLoaded = true;
+        if (this.els.notifStatus) {
+          this.els.notifStatus.className = 'notif-status hidden';
+          this.els.notifStatus.textContent = '';
+        }
+        this.renderNotifications();
+      } else if (!silent && this.els.notifStatus) {
+        this.els.notifStatus.className = 'notif-status warn';
+        this.els.notifStatus.textContent = 'Could not load shipped ideas right now.';
+      }
+    } catch (_) {
+      if (!silent && this.els.notifStatus) {
+        this.els.notifStatus.className = 'notif-status warn';
+        this.els.notifStatus.textContent = 'Offline — showing saved release improvements.';
+      }
+    }
+  }
+
+  renderNotifications() {
+    this._syncNotifBadge();
+    if (!this.els.notifList) return;
+    const list = this.els.notifList;
+    list.innerHTML = '';
+
+    const items = this._buildNotificationItems();
+    for (const it of items) {
+      const isRead = this._readNotifIds.has(it.id);
+      const card = document.createElement('article');
+      card.className = `notif-card tone-${this._escapeHtml(it.tone)} ${isRead ? 'is-read' : 'is-unread'}`;
+      card.dataset.notifId = it.id;
+
+      const bulletsHtml = it.items.length
+        ? `<ul class="notif-bullets">${it.items.map((x) => `<li>${this._escapeHtml(x)}</li>`).join('')}</ul>`
+        : `<p class="notif-text">${this._escapeHtml(it.summary)}</p>`;
+
+      const replyHtml = it.note
+        ? `<div class="notif-dev-reply"><span class="dev-reply-badge">🛠 Dev Reply</span> ${this._escapeHtml(it.note)}</div>`
+        : '';
+
+      card.innerHTML = `
+        <div class="notif-card-head">
+          <span class="notif-unread-dot" aria-hidden="true"></span>
+          <span class="rn-badge ${this._escapeHtml(it.tone)}">${this._escapeHtml(it.badge)}</span>
+          <span class="notif-card-title">${this._escapeHtml(it.title)}</span>
+          ${it.time ? `<span class="notif-time">${this._escapeHtml(it.time)}</span>` : ''}
+        </div>
+        ${bulletsHtml}
+        ${replyHtml}
+        <div class="notif-card-foot">
+          ${isRead
+            ? '<span class="notif-read-pill">✓ Read</span>'
+            : '<button type="button" class="notif-mark-btn">Mark as Read</button>'
+          }
+        </div>
+      `;
+
+      const markBtn = card.querySelector('.notif-mark-btn');
+      if (markBtn) {
+        markBtn.addEventListener('click', () => this.markNotificationRead(it.id));
+      }
+      list.appendChild(card);
+    }
+  }
+
+  // ── Non-Disruptive Live Update Pipeline & Auto-Update Hot-Resume ─────────
+  _syncAutoUpdateToggle() {
+    if (this.els.optAutoUpdate) {
+      this.els.optAutoUpdate.checked = Boolean(this._autoUpdateLive);
+    }
+    if (this.els.optAutoUpdateVal) {
+      this.els.optAutoUpdateVal.textContent = this._autoUpdateLive ? 'ON' : 'OFF';
+    }
+  }
+
   _bindUpdateBanner() {
+    this._syncAutoUpdateToggle();
+    if (this.els.optAutoUpdate) {
+      this.els.optAutoUpdate.addEventListener('change', () => {
+        this._autoUpdateLive = Boolean(this.els.optAutoUpdate.checked);
+        try {
+          localStorage.setItem(AUTO_UPDATE_STORAGE_KEY, this._autoUpdateLive ? '1' : '0');
+        } catch {}
+        this._syncAutoUpdateToggle();
+        this.toast(
+          this._autoUpdateLive ? '✨ Auto-Update Live ON' : 'Auto-Update Live OFF (manual banner)',
+          this._autoUpdateLive ? 'aqua' : ''
+        );
+        if (this._autoUpdateLive && this._pendingUpdateVersion) {
+          this._maybeAutoUpdate();
+        }
+      });
+    }
     if (this.els.btnUpdateRefresh) {
-      this.els.btnUpdateRefresh.addEventListener('click', () => this._saveAndRefreshForUpdate());
+      this.els.btnUpdateRefresh.addEventListener('click', () => this._saveAndRefreshForUpdate({ auto: false }));
     }
     if (this.els.btnUpdateLater) {
       this.els.btnUpdateLater.addEventListener('click', () => {
         if (this._pendingUpdateVersion) {
           this._dismissedUpdateVersion = this._pendingUpdateVersion;
         }
+        if (this._autoUpdateRetryTimer) {
+          clearTimeout(this._autoUpdateRetryTimer);
+          this._autoUpdateRetryTimer = null;
+        }
         this.els.updateBanner?.classList.add('hidden');
       });
     }
+  }
+
+  _isBusyForAutoUpdate() {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
+      if (active.type !== 'checkbox' && active.type !== 'range' && active.type !== 'button') {
+        return true;
+      }
+    }
+    if (document.querySelector('.modal:not(.hidden)')) return true;
+    if (document.querySelector('.ba-acc-backdrop')) return true;
+    return false;
+  }
+
+  _maybeAutoUpdate() {
+    if (this._updatingNow || !this._pendingUpdateVersion || !this._autoUpdateLive) return;
+    if (this._dismissedUpdateVersion === this._pendingUpdateVersion) return;
+    if (this._isBusyForAutoUpdate()) {
+      if (this.els.updateBanner) {
+        this.els.updateBanner.classList.remove('hidden');
+      }
+      if (!this._autoUpdateRetryTimer) {
+        this._autoUpdateRetryTimer = window.setTimeout(() => {
+          this._autoUpdateRetryTimer = null;
+          this._maybeAutoUpdate();
+        }, 1500);
+      }
+      return;
+    }
+    if (this._autoUpdateRetryTimer) {
+      clearTimeout(this._autoUpdateRetryTimer);
+      this._autoUpdateRetryTimer = null;
+    }
+    this.toast('✨ Auto-updating Hydro Dig live…', 'aqua');
+    window.setTimeout(() => {
+      if (!this._updatingNow && !this._isBusyForAutoUpdate()) {
+        this._saveAndRefreshForUpdate({ auto: true });
+      } else if (!this._updatingNow) {
+        this._maybeAutoUpdate();
+      }
+    }, 320);
   }
 
   _startVersionPolling() {
@@ -2093,6 +2395,7 @@ export class GameUI {
     this._versionPollTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         this._checkServerVersion();
+        this._loadDoneSuggestionsForNotifications({ silent: true });
       }
     }, VERSION_POLL_MS);
 
@@ -2129,18 +2432,46 @@ export class GameUI {
     if (clean === this._initialVersion) return;
     this._pendingUpdateVersion = clean;
     if (this._dismissedUpdateVersion === clean) return;
+    if (this._autoUpdateLive) {
+      this._maybeAutoUpdate();
+      return;
+    }
     if (this.els.updateBanner) {
       this.els.updateBanner.classList.remove('hidden');
     }
   }
 
-  async _saveAndRefreshForUpdate() {
+  _stashHotResumeState() {
+    try {
+      const g = this.game;
+      if (!g) return;
+      const snap = {
+        site: g.state?.currentSite || 'riverbank',
+        x: Number(g.player?.x) || 0,
+        y: Number(g.player?.y) || 0,
+        z: Number(g.player?.z) || 0,
+        yaw: Number(g.player?.yaw) || Math.PI,
+        pitch: Number(g.player?.pitch) || 0,
+        cameraMode: g.cameraMode || 'fp',
+        running: Boolean(g.running),
+        autoMine: Boolean(g.autoMine),
+        ts: Date.now(),
+      };
+      sessionStorage.setItem(HOT_RESUME_STORAGE_KEY, JSON.stringify(snap));
+    } catch (_) {}
+  }
+
+  async _saveAndRefreshForUpdate({ auto = false } = {}) {
     if (this._updatingNow) return;
     this._updatingNow = true;
+    if (this._autoUpdateRetryTimer) {
+      clearTimeout(this._autoUpdateRetryTimer);
+      this._autoUpdateRetryTimer = null;
+    }
     const btn = this.els.btnUpdateRefresh;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = '⏳ Saving...';
+      btn.textContent = auto ? '⏳ Auto-Updating...' : '⏳ Saving...';
     }
     if (this.els.btnUpdateLater) this.els.btnUpdateLater.disabled = true;
 
@@ -2154,6 +2485,7 @@ export class GameUI {
     try {
       this.game?.mp?._flushAllPending?.();
     } catch (_) {}
+    this._stashHotResumeState();
     try {
       if (window.ArcadeAccounts?.getToken?.() && typeof window.ArcadeAccounts.saveNow === 'function') {
         tasks.push(
@@ -2165,8 +2497,8 @@ export class GameUI {
     } catch (_) {}
 
     await Promise.race([
-      Promise.allSettled(tasks).then(() => new Promise((r) => setTimeout(r, 180))),
-      new Promise((r) => setTimeout(r, 1500)),
+      Promise.allSettled(tasks).then(() => new Promise((r) => setTimeout(r, 120))),
+      new Promise((r) => setTimeout(r, 1200)),
     ]);
     window.location.reload();
   }

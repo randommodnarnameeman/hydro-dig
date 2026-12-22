@@ -266,16 +266,21 @@ export class HydroDigGame {
     // Bind events
     this._bindEvents();
 
-    // 9.7 Exclusive Aether Vehicles + Manual Tool Cooldown
+    // 9.7 Exclusive Aether Vehicles + Manual Tool Cooldown + 10.2 Auto-Mine
     this._toolCooldown = 0;
     this._toolCooldownMax = 0.5;
     this._cooldownRingEl = document.getElementById('ch-cooldown');
+    this.autoMine = false;
+    this._syncAutoMineButtons();
 
     // First water pass & UI sync
     this._recomputeWaterNetwork();
     this._syncHotbarAndTools();
     this._syncVehicleButton();
     this.ui.syncAll(this);
+
+    // Seamless live-update hot-resume (skip title overlay & restore exact spot/angle/Auto-Mine)
+    this.tryHotResume();
 
     // Start render loop (live animated world behind title screen!)
     this.lastTime = performance.now();
@@ -1225,6 +1230,55 @@ export class HydroDigGame {
     this.ui.toast('Save loaded — happy digging!', 'gold');
   }
 
+  tryHotResume() {
+    let raw = null;
+    try {
+      raw = sessionStorage.getItem('hydro_hot_resume_v1');
+      if (!raw) return false;
+      sessionStorage.removeItem('hydro_hot_resume_v1');
+    } catch (_) {
+      return false;
+    }
+    let snap = null;
+    try {
+      snap = JSON.parse(raw);
+    } catch (_) {
+      return false;
+    }
+    if (!snap || typeof snap !== 'object') return false;
+    const ageMs = Date.now() - Number(snap.ts || 0);
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 30_000) return false;
+    if (!snap.running) return false;
+
+    try {
+      if (localStorage.getItem(SAVE_KEY)) {
+        this.loadGame();
+      }
+      if (snap.site && typeof snap.site === 'string' && snap.site !== this.state?.currentSite) {
+        if (typeof this.switchSite === 'function') this.switchSite(snap.site, { silent: true });
+      }
+      const b = this.getPitBounds();
+      if (Number.isFinite(snap.x)) this.player.x = Math.max(-b.edge - 16, Math.min(b.edge + 20, snap.x));
+      if (Number.isFinite(snap.y)) this.player.y = Math.max(-12, Math.min(40, snap.y));
+      if (Number.isFinite(snap.z)) this.player.z = Math.max(-b.edge - 7.2, Math.min(b.edge + 13, snap.z));
+      if (Number.isFinite(snap.yaw)) this.player.yaw = snap.yaw;
+      if (Number.isFinite(snap.pitch)) this.player.pitch = Math.max(-1.28, Math.min(1.15, snap.pitch));
+      if (snap.cameraMode === 'fp' || snap.cameraMode === 'tp') {
+        this.cameraMode = snap.cameraMode;
+        const lbl = document.getElementById('cam-label');
+        if (lbl) lbl.textContent = this.cameraMode === 'fp' ? '1st Person' : '3rd Person';
+      }
+      this.running = true;
+      this.ui.hideStartOverlay();
+      if (snap.autoMine) this.setAutoMine(true, { silent: true });
+      this.ui.syncAll(this);
+      this.ui.toast('✨ Updated live — right where you left off!', 'aqua');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   _requestPointerLock() {
     try {
       if (this.canvas.requestPointerLock && document.pointerLockElement !== this.canvas) {
@@ -1239,6 +1293,8 @@ export class HydroDigGame {
   setModalOpen(open) {
     this.modalOpen = open;
     if (open) {
+      if (this.autoMine) this.setAutoMine(false, { silent: true });
+      this.ui?.setNotificationsOpen?.(false);
       this._cursorX = null;
       this._cursorInCanvas = false;
       this.hasLastMouse = false;
@@ -1246,6 +1302,41 @@ export class HydroDigGame {
         document.exitPointerLock();
       }
     }
+  }
+
+  _syncAutoMineButtons() {
+    const active = Boolean(this.autoMine);
+    const btn = document.getElementById('btn-automine');
+    if (btn) {
+      btn.classList.toggle('automine-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      const lbl = document.getElementById('automine-label');
+      if (lbl) lbl.textContent = active ? '⚡ Auto-Mine ON' : '⚡ Auto-Mine';
+    }
+    const touchBtn = document.getElementById('touch-automine-btn');
+    if (touchBtn) {
+      touchBtn.classList.toggle('automine-active', active);
+      touchBtn.setAttribute('aria-pressed', String(active));
+    }
+  }
+
+  setAutoMine(enabled, { silent = false } = {}) {
+    const next = Boolean(enabled);
+    if (this.autoMine === next) return;
+    this.autoMine = next;
+    this._syncAutoMineButtons();
+    if (!silent) {
+      this.ui?.toast?.(
+        next ? '⚡ Auto-Mine ON (Z) — swings on exact cooldown!' : 'Auto-Mine OFF',
+        next ? 'aqua' : ''
+      );
+    }
+  }
+
+  toggleAutoMine() {
+    if (!this.running || this.modalOpen) return;
+    this.sound.unlock();
+    this.setAutoMine(!this.autoMine);
   }
 
   toggleCameraMode() {
@@ -4073,9 +4164,13 @@ export class HydroDigGame {
         this.ui.toggleModal('vault-modal');
       } else if (code === 'Escape') {
         this.ui.closeAllModals();
+        this.ui.setNotificationsOpen?.(false);
         this.mp?.setDrawerOpen(false);
       } else if (this.modalOpen) {
         return;
+      } else if (code === 'KeyZ') {
+        e.preventDefault();
+        this.toggleAutoMine();
       } else if (code === 'Enter') {
         e.preventDefault();
         this.mp?.focusChatFromHotkey();
@@ -4381,6 +4476,15 @@ export class HydroDigGame {
       }
     } else if (this._cooldownRingEl && this._cooldownRingEl.classList.contains('active')) {
       this._cooldownRingEl.classList.remove('active');
+    }
+
+    // 10.2 Auto-Mine: fire Shovel/Pickaxe/Pan scoop on exact cooldown completion
+    if (this.autoMine && this.running && !this.modalOpen) {
+      const slot = this.hotbarSlots[this.selectedHotbar];
+      const isMiningTool = slot && slot.kind === 'tool' && (slot.id === 'shovel' || slot.id === 'pickaxe' || slot.id === 'pan');
+      if (isMiningTool && this._toolCooldown <= 0) {
+        this._usePrimaryAction();
+      }
     }
 
     this._updatePlayer(dt);

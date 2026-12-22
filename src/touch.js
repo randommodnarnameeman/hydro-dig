@@ -29,6 +29,7 @@ export function initTouchControls(game) {
     <div id="touch-actions" class="touch-actions" aria-label="Touch actions">
       <div class="touch-action-row">
         <button type="button" class="touch-btn sm hidden" id="touch-drive-btn" data-touch-act="vehicle" aria-label="Drive vehicle">🛸<small>DRIVE</small></button>
+        <button type="button" class="touch-btn sm" id="touch-automine-btn" data-touch-act="automine" aria-label="Toggle Auto-Mine" aria-pressed="false">⚡<small>AUTO</small></button>
         <button type="button" class="touch-btn sm" data-touch-act="rotate" aria-label="Rotate machine">↻<small>ROT</small></button>
         <button type="button" class="touch-btn sm" data-touch-act="pickup" aria-label="Pick up machine">✕<small>PICK</small></button>
         <button type="button" class="touch-btn sm" data-touch-act="interact" aria-label="Interact">E<small>USE</small></button>
@@ -134,6 +135,9 @@ export function initTouchControls(game) {
     switch (act) {
       case 'primary':
         game._usePrimaryAction();
+        break;
+      case 'automine':
+        game.toggleAutoMine?.();
         break;
       case 'jump':
         triggerJump();

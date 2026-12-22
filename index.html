@@ -100,6 +100,10 @@
         <button id="btn-compact-hud" type="button" class="hud-btn icon-only" title="Toggle Compact HUD (H)" aria-label="Toggle compact HUD" aria-pressed="false">
           ◫
         </button>
+        <button id="btn-notifications" type="button" class="hud-btn icon-only notif-hud-btn" title="Notifications &amp; Live Improvements" aria-label="Open Notifications" aria-expanded="false" aria-controls="notifications-drawer">
+          <span aria-hidden="true">🔔</span>
+          <span id="notif-badge" class="notif-badge hidden" aria-hidden="true">0</span>
+        </button>
         <button id="btn-suggestions" type="button" class="hud-btn icon-only suggest-hud-btn" title="Suggestions Box &amp; Community Ideas" aria-label="Open Suggestions Box">
           💡
         </button>
@@ -201,17 +205,41 @@
       </div>
     </aside>
 
+    <!-- Slide-out Notifications & Live Improvements Drawer -->
+    <aside id="notifications-drawer" class="notif-drawer hidden" role="dialog" aria-label="Notifications and Live Improvements">
+      <div class="notif-drawer-head">
+        <div>
+          <h3 class="notif-drawer-title">🔔 Live Improvements</h3>
+          <p class="notif-drawer-sub">Releases &amp; shipped player ideas</p>
+        </div>
+        <div class="notif-drawer-actions">
+          <button id="btn-notif-mark-all" type="button" class="notif-mark-all-btn">Mark All as Read</button>
+          <button id="btn-notif-close" type="button" class="close-btn notif-close-btn" aria-label="Close notifications">✕</button>
+        </div>
+      </div>
+      <div id="notif-status" class="notif-status hidden" role="status" aria-live="polite"></div>
+      <div id="notif-list" class="notif-list"></div>
+    </aside>
+
     <!-- Bottom Hotbar -->
     <div id="hud-bottom">
       <div id="quick-say-bar" class="quick-say-bar hidden" role="toolbar" aria-label="Quick co-op callouts"></div>
-      <div id="hotbar-inspector" class="hotbar-inspector" aria-live="polite">
-        <span id="insp-name" class="insp-name">Rusty Shovel</span>
-        <span id="insp-meta" class="insp-meta">Lv 1 • Dig terrain</span>
+      <div class="hotbar-tools-row">
+        <div id="hotbar-inspector" class="hotbar-inspector" aria-live="polite">
+          <span id="insp-name" class="insp-name">Rusty Shovel</span>
+          <span id="insp-meta" class="insp-meta">Lv 1 • Dig terrain</span>
+        </div>
+        <button id="btn-automine" type="button" class="automine-btn" aria-pressed="false" title="Toggle Auto-Mine / Auto-Click (Z) — swings on exact cooldown">
+          <span class="automine-dot" aria-hidden="true"></span>
+          <span id="automine-label">⚡ Auto-Mine</span>
+          <kbd>Z</kbd>
+        </button>
       </div>
       <div id="control-hints">
         <span><kbd>WASD</kbd> Move</span>
         <span><kbd>Mouse</kbd> Look</span>
         <span><kbd>LMB</kbd> Use / Place</span>
+        <span><kbd>Z</kbd> Auto-Mine</span>
         <span><kbd>E</kbd> Interact</span>
         <span><kbd>R</kbd> Rotate</span>
         <span><kbd>X</kbd> Pick Up Machine</span>
@@ -380,6 +408,11 @@
             </select>
             <span id="opt-gfx-active" class="gfx-active-hint">Active: --</span>
           </div>
+          <label class="slider-row toggle-row" for="opt-auto-update">
+            <span>Auto-Update Live</span>
+            <span id="opt-auto-update-val" class="slider-val">ON</span>
+            <input id="opt-auto-update" type="checkbox" checked />
+          </label>
         </div>
         <div class="menu-actions">
           <button id="btn-save-now" type="button" class="hud-btn primary">💾 Save Progress</button>
@@ -403,7 +436,7 @@
             <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell &nbsp;|&nbsp; <kbd>K</kbd> — Ascend</li>
             <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
             <li><kbd>N</kbd> — Live Minimap &nbsp;|&nbsp; <kbd>P</kbd> — Drop Squad Waypoint &nbsp;|&nbsp; <kbd>V</kbd> — Quick-Say &nbsp;|&nbsp; <kbd>F</kbd> — Enter/Exit Vehicle</li>
-            <li><kbd>F1 / ?</kbd> — Open dedicated Controls popup anytime</li>
+            <li><kbd>F1 / ?</kbd> — Open dedicated Controls popup anytime &nbsp;|&nbsp; <kbd>Z</kbd> — Auto-Mine toggle</li>
           </ul>
         </div>
       </div>
@@ -437,6 +470,7 @@
             <h4>Mining &amp; Building</h4>
             <ul>
               <li><kbd>Left-Click</kbd><span>Dig, wash, swing, or place machine</span></li>
+              <li><kbd>Z</kbd><span>Auto-Mine (exact cooldown loop)</span></li>
               <li><kbd>1–9 / Scroll</kbd><span>Switch hotbar tool or machine</span></li>
               <li><kbd>E</kbd><span>Interact (Wash, Smelt, Shop, Sell)</span></li>
               <li><kbd>R</kbd><span>Rotate machine / pipe 90°</span></li>
