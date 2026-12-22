@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Hydro Dig — a 3D mining, pressurized water pipe, and automation tycoon built with Three.js and Web Audio." />
+    <meta name="theme-color" content="#102030" />
+    <title>Hydro Dig — 3D Mining &amp; Automation Tycoon</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="game-canvas" aria-label="Hydro Dig 3D game world"></canvas>
+
+    <!-- Floating world-space popups -->
+    <div id="popup-layer"></div>
+
+    <!-- Crosshair (hidden in builder overhead view / modal open) -->
+    <div id="crosshair">
+      <div class="ch-dot"></div>
+      <div class="ch-ring"></div>
+    </div>
+
+    <!-- Interaction prompt near crosshair -->
+    <div id="interact-prompt" class="hidden" role="status" aria-live="polite"></div>
+
+    <!-- Top HUD bar -->
+    <header id="hud-top">
+      <div class="hud-group">
+        <div class="hud-pill cash-pill">
+          <span class="pill-icon">◈</span>
+          <div>
+            <div class="pill-label">HYDRO COINS</div>
+            <div id="hud-cash" class="pill-value">$0</div>
+          </div>
+        </div>
+        <div class="hud-pill">
+          <span class="pill-icon aqua">≈</span>
+          <div>
+            <div class="pill-label">MAX PRESSURE</div>
+            <div id="hud-pressure" class="pill-value">0 PSI</div>
+          </div>
+        </div>
+        <div class="hud-pill">
+          <span class="pill-icon amber">⛏</span>
+          <div>
+            <div class="pill-label">MACHINES</div>
+            <div id="hud-machines" class="pill-value">0</div>
+          </div>
+        </div>
+        <div class="hud-pill">
+          <span class="pill-icon emerald">◆</span>
+          <div>
+            <div class="pill-label">NET WORTH</div>
+            <div id="hud-networth" class="pill-value">$0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-group hud-actions">
+        <button id="btn-shop" type="button" class="hud-btn primary" title="Open Shop &amp; Upgrades (B)" aria-label="Open Shop and Upgrades">
+          <span aria-hidden="true">🛒</span> Shop <kbd>B</kbd>
+        </button>
+        <button id="btn-inventory" type="button" class="hud-btn" title="Ore Vault &amp; Claim Ledger (Tab / I)" aria-label="Open Ore Vault and Claim Ledger">
+          <span aria-hidden="true">🎒</span> Vault <kbd>I</kbd>
+        </button>
+        <button id="btn-sell-all" type="button" class="hud-btn gold" title="Sell Carried &amp; Vault Ores (Q)" aria-label="Sell all carried and vault ores">
+          <span aria-hidden="true">💰</span> Sell All <kbd>Q</kbd>
+        </button>
+        <button id="btn-camera" type="button" class="hud-btn" title="Switch 1st/3rd Person View (C)" aria-label="Switch camera view">
+          <span id="cam-icon" aria-hidden="true">👁</span> <span id="cam-label">1st Person</span> <kbd>C</kbd>
+        </button>
+        <button id="btn-time" type="button" class="hud-btn icon-only" title="Toggle Day / Golden Hour / Night (T)" aria-label="Toggle time of day">
+          ☀
+        </button>
+        <button id="btn-magnet" type="button" class="hud-btn icon-only" title="Toggle Auto-Magnet (M)" aria-label="Toggle auto-magnet" aria-pressed="false">
+          🧲
+        </button>
+        <button id="btn-audio" type="button" class="hud-btn icon-only" title="Mute / Unmute Sound" aria-label="Mute sound" aria-pressed="false">
+          🔊
+        </button>
+        <button id="btn-menu" type="button" class="hud-btn icon-only" title="Save / Controls / Settings" aria-label="Open game menu">
+          ⚙
+        </button>
+      </div>
+    </header>
+
+    <!-- Active Contract tracker (top-left under cash) -->
+    <aside id="contract-card" aria-label="Active contract">
+      <div class="contract-header">
+        <span class="contract-badge">CONTRACT</span>
+        <span id="contract-reward" class="contract-reward">+$150</span>
+      </div>
+      <div id="contract-title" class="contract-title">First Scoop</div>
+      <div class="contract-bar" role="progressbar" aria-label="Contract progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="contract-fill" class="contract-fill" style="width: 0%"></div>
+      </div>
+      <div id="contract-progress" class="contract-progress">0 / 3 Dirt Dug</div>
+    </aside>
+
+    <!-- Water Bucket / Pan / Placement status badge (top-right under buttons) -->
+    <aside id="status-stack" aria-label="Equipment status">
+      <div id="pan-status" class="mini-status hidden">
+        <span class="mini-dot brown" aria-hidden="true"></span>
+        <span id="pan-text">Pan: 0 / 3 Dirt</span>
+      </div>
+      <div id="bucket-status" class="mini-status hidden">
+        <span class="mini-dot aqua" aria-hidden="true"></span>
+        <span id="bucket-text">Bucket: 100%</span>
+      </div>
+      <div id="carry-status" class="mini-status hidden">
+        <span class="mini-dot gold" aria-hidden="true"></span>
+        <span id="carry-text">Holding: Gold Ore</span>
+      </div>
+      <div id="build-status" class="mini-status hidden">
+        <span class="mini-dot green" aria-hidden="true"></span>
+        <span id="build-text">Placing: Pipe • R Rotate • X Pick Up</span>
+      </div>
+      <div id="vault-count-status" class="mini-status hidden">
+        <span class="mini-dot emerald" aria-hidden="true"></span>
+        <span id="vault-count-text">Vault: 0 items ($0)</span>
+      </div>
+    </aside>
+
+    <!-- Toast notification container -->
+    <div id="toast-container" role="status" aria-live="polite" aria-relevant="additions"></div>
+
+    <!-- Bottom Hotbar -->
+    <div id="hud-bottom">
+      <div id="control-hints">
+        <span><kbd>WASD</kbd> Move</span>
+        <span><kbd>Mouse</kbd> Look</span>
+        <span><kbd>LMB</kbd> Use / Place</span>
+        <span><kbd>E</kbd> Interact</span>
+        <span><kbd>R</kbd> Rotate</span>
+        <span><kbd>X</kbd> Pick Up Machine</span>
+        <span><kbd>B</kbd> Shop</span>
+      </div>
+      <div id="hotbar"></div>
+    </div>
+
+    <!-- SHOP & UPGRADES MODAL -->
+    <div id="shop-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="shop-modal-title">
+      <div class="modal-backdrop" data-close="shop-modal" aria-hidden="true"></div>
+      <div class="modal-panel shop-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="shop-modal-title">⚒ Hydro Depot &amp; Upgrades</h2>
+            <p class="modal-sub">Buy tools, water pipes, drills, conveyors, furnaces, expansions &amp; relics</p>
+          </div>
+          <div class="modal-header-right">
+            <div class="modal-cash">◈ <span id="shop-cash">$0</span></div>
+            <button type="button" class="close-btn" data-close="shop-modal" aria-label="Close shop">✕</button>
+          </div>
+        </div>
+
+        <div class="shop-tabs" id="shop-tabs" role="tablist" aria-label="Shop categories">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="machines">⚙ Machines</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="water">≈ Water &amp; Pipes</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tools">⛏ Tools &amp; Gear</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="upgrades">★ Upgrades</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="expansions">🗺 Claim &amp; World</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="decor">✨ Relics &amp; Fun</button>
+        </div>
+
+        <div class="shop-filter-row">
+          <input id="shop-search" type="search" aria-label="Search shop items" placeholder="Search items, drills, pipes, upgrades..." />
+          <span id="shop-count" class="shop-count" aria-live="polite">0 items</span>
+        </div>
+
+        <div id="shop-grid" class="shop-grid"></div>
+      </div>
+    </div>
+
+    <!-- VAULT / INVENTORY & STATS MODAL -->
+    <div id="vault-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="vault-modal-title">
+      <div class="modal-backdrop" data-close="vault-modal" aria-hidden="true"></div>
+      <div class="modal-panel vault-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="vault-modal-title">🎒 Ore Vault &amp; Claim Ledger</h2>
+            <p class="modal-sub">Smelt raw ores for 2.2×–3.2× value or polish gems for huge profits</p>
+          </div>
+          <div class="modal-header-right">
+            <button id="btn-vault-smelt" type="button" class="hud-btn amber-btn">🔥 Smelt All Ores</button>
+            <button id="btn-vault-sell" type="button" class="hud-btn gold">💰 Sell Vault</button>
+            <button type="button" class="close-btn" data-close="vault-modal" aria-label="Close vault">✕</button>
+          </div>
+        </div>
+        <div class="vault-body">
+          <div class="vault-section">
+            <h3>Vault Ores, Ingots &amp; Gems</h3>
+            <div id="vault-items" class="vault-grid"></div>
+          </div>
+          <div class="vault-section stats-col">
+            <h3>Claim Statistics</h3>
+            <div id="vault-stats" class="stats-list"></div>
+            <h3 style="margin-top: 16px;">Active Multipliers</h3>
+            <div id="vault-mults" class="stats-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SETTINGS / PAUSE MODAL -->
+    <div id="menu-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="menu-modal-title">
+      <div class="modal-backdrop" data-close="menu-modal" aria-hidden="true"></div>
+      <div class="modal-panel small-panel">
+        <div class="modal-header">
+          <h2 id="menu-modal-title">⚙ Game Menu</h2>
+          <button type="button" class="close-btn" data-close="menu-modal" aria-label="Close game menu">✕</button>
+        </div>
+        <div class="menu-actions">
+          <button id="btn-save-now" type="button" class="hud-btn primary">💾 Save Progress</button>
+          <button id="btn-unstuck" type="button" class="hud-btn">🧭 Teleport to Claim</button>
+          <button id="btn-spawn-starter" type="button" class="hud-btn">🎁 Restock Lost Starter Items</button>
+          <button id="btn-clear-world-items" type="button" class="hud-btn">🧹 Vacuum Loose Items to Vault</button>
+          <button id="btn-reset-save" type="button" class="hud-btn danger">🗑 Reset Save &amp; Start Fresh</button>
+        </div>
+        <div class="controls-sheet">
+          <h4>Controls</h4>
+          <ul>
+            <li><kbd>WASD / Arrows</kbd> — Move &amp; steer</li>
+            <li><kbd>Shift</kbd> — Sprint &nbsp;|&nbsp; <kbd>Space</kbd> — Jump (double-jump with Jet-Boots!)</li>
+            <li><kbd>Mouse</kbd> — Look around automatically (click canvas to lock cursor, <kbd>Esc</kbd> to unlock)</li>
+            <li><kbd>1–9 / Scroll Wheel</kbd> — Switch equipped tool or machine</li>
+            <li><kbd>Left-Click</kbd> — Dig, Scoop, Wash, Swing Pickaxe, Repair, or Place Machine</li>
+            <li><kbd>E</kbd> — Interact (Wash at river, Smelt at Furnace, Open Shop, Sell Scale)</li>
+            <li><kbd>R</kbd> — Rotate machine/pipe preview 90°</li>
+            <li><kbd>X</kbd> — Pick up / refund machine under crosshair</li>
+            <li><kbd>C</kbd> — Toggle 1st Person / 3rd Person Builder View</li>
+            <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell</li>
+            <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- START OVERLAY -->
+    <div id="start-overlay">
+      <div class="start-card">
+        <div class="start-badge">3D MINING • WATER PIPES • AUTOMATION</div>
+        <h1 class="start-title">HYDRO <span>DIG</span></h1>
+        <p class="start-desc">
+          Carve deep layered pits, pan glittering river gold, rig pressurized water pipes,
+          automate drills, conveyors &amp; smelters, and unlock over <strong>50+ machines, tools &amp; 3D upgrades</strong>.
+        </p>
+        <div class="start-features">
+          <span>⛏ Diggable 3D Pits</span>
+          <span>≈ Live Water Pressure</span>
+          <span>⚙ Drills &amp; Conveyors</span>
+          <span>💎 Gems &amp; Smelting</span>
+        </div>
+        <div class="start-btns">
+          <button id="btn-play" type="button" class="play-btn">▶ Start Mining</button>
+          <button id="btn-continue" type="button" class="play-btn secondary hidden">↻ Continue Save</button>
+        </div>
+        <div class="start-foot">Built with Three.js &amp; Web Audio • Auto-saves in your browser</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
