@@ -992,56 +992,112 @@ export class HydroDigGame {
   }
 
   _buildTownAndStations() {
-    // 1. Hydro Depot Shop Stall
+    // 1. Hydro Depot Shop Stall (sleek rounded timber & brass market pavilion)
     const shop = new THREE.Group();
     shop.position.set(18.5, 0.1, -4.5);
-    const counter = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.15, 2.0), this.mats.wood);
-    counter.position.y = 0.58;
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.0, 0.35), this.mats.wood);
-    backWall.position.set(0, 1.5, -1.6);
-    for (const sx of [-2.4, 2.4]) {
-      const p = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.2, 0.24), this.mats.darkIron);
-      p.position.set(sx, 1.6, 0.85);
-      shop.add(p);
+
+    const floorPad = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.65, 0.16, 12), this.mats.darkIron);
+    floorPad.scale.set(1.0, 1, 0.72);
+    floorPad.position.set(0, 0.08, -0.2);
+
+    const counter = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.75, 1.04, 12), this.mats.wood);
+    counter.scale.set(1.0, 1, 0.38);
+    counter.position.set(0, 0.6, 0.1);
+    const counterTop = new THREE.Mesh(new THREE.CylinderGeometry(2.74, 2.74, 0.14, 12), this.mats.brass);
+    counterTop.scale.set(1.0, 1, 0.42);
+    counterTop.position.set(0, 1.15, 0.1);
+
+    const backWall = new THREE.Mesh(new THREE.CylinderGeometry(2.65, 2.7, 2.8, 12, 1, true, Math.PI * 0.5, Math.PI), this.mats.woodDouble);
+    backWall.scale.set(1.0, 1, 0.46);
+    backWall.position.set(0, 1.5, -1.05);
+    const backArchTrim = new THREE.Mesh(new THREE.TorusGeometry(2.45, 0.11, 7, 18, Math.PI), this.mats.brass);
+    backArchTrim.position.set(0, 2.15, -1.1);
+    backArchTrim.scale.set(1.0, 0.48, 1);
+
+    // Rounded cylindrical lantern posts with brass shoes & bracket arms
+    const lanternMat = new THREE.MeshStandardMaterial({ color: 0xfff3b0, emissive: 0xffb703, emissiveIntensity: 1.8 });
+    for (const sx of [-2.42, 2.42]) {
+      const shoe = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.26, 10), this.mats.brass);
+      shoe.position.set(sx, 0.2, 0.86);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.135, 2.95, 10), this.mats.darkIron);
+      post.position.set(sx, 1.65, 0.86);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), this.mats.brass);
+      cap.position.set(sx, 3.12, 0.86);
+      const bracket = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.46, 6), this.mats.brass);
+      bracket.rotation.z = Math.PI / 2;
+      bracket.position.set(sx + (sx < 0 ? 0.24 : -0.24), 2.86, 0.86);
+      const lCap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 8), this.mats.brass);
+      lCap.position.set(sx + (sx < 0 ? 0.44 : -0.44), 2.74, 0.86);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), lanternMat);
+      lantern.position.set(sx + (sx < 0 ? 0.44 : -0.44), 2.54, 0.86);
+      shop.add(shoe, post, cap, bracket, lCap, lantern);
     }
-    const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(5.6, 0.24, 3.4),
-      new THREE.MeshStandardMaterial({ map: this.tex.awning, roughness: 0.7 })
-    );
-    awning.position.set(0, 3.15, -0.2);
-    awning.rotation.x = 0.22;
-    const lantern = new THREE.Mesh(
-      new THREE.SphereGeometry(0.2, 10, 10),
-      new THREE.MeshStandardMaterial({ color: 0xfff3b0, emissive: 0xffb703, emissiveIntensity: 1.8 })
-    );
-    lantern.position.set(-1.9, 2.6, 0.85);
+
+    // Curved arched striped awning arching overhead with rolled brass front valance bar
+    const awningMat = new THREE.MeshStandardMaterial({ map: this.tex.awning, roughness: 0.68, side: THREE.DoubleSide });
+    const awningGeo = new THREE.CylinderGeometry(2.15, 2.15, 5.75, 16, 1, true, -Math.PI * 0.4, Math.PI * 0.8);
+    awningGeo.rotateZ(Math.PI / 2);
+    awningGeo.rotateX(-Math.PI / 2);
+    const awning = new THREE.Mesh(awningGeo, awningMat);
+    awning.scale.set(1.0, 0.48, 0.85);
+    awning.position.set(0, 2.38, -0.1);
+    const valanceBar = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 5.85, 10), this.mats.brass);
+    valanceBar.rotation.z = Math.PI / 2;
+    valanceBar.position.set(0, 2.7, 1.64);
+
     const shopLight = new THREE.PointLight(0xffd27a, 12, 12, 1.5);
     shopLight.position.set(0, 2.6, 1.2);
     shopLight.visible = !!this.gfx?.pointLights;
     this._shopLight = shopLight;
-    shop.add(counter, backWall, awning, lantern, shopLight);
+    const awningBackBar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 5.85, 10), this.mats.brass);
+    awningBackBar.rotation.z = Math.PI / 2;
+    awningBackBar.position.set(0, 2.7, -1.84);
+    shop.add(floorPad, counter, counterTop, backWall, backArchTrim, awning, valanceBar, awningBackBar, shopLight);
     shop.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.userData.station = 'shop'; } });
     this.scene.add(shop);
     this._townShopGroup = shop;
     this.shopPos = new THREE.Vector3(18.5, 1.0, -3.5);
 
-    // 2. Trading Post Sell Scale / Chute
+    // 2. Trading Post Sell Scale (sleek circular brass & iron scale pedestal)
     const sell = new THREE.Group();
     sell.position.set(17.5, 0.1, 2.5);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.32, 3.4), this.mats.darkIron);
-    pad.position.y = 0.16;
-    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.1, 10, 24), this.mats.gold);
+    const padOuter = new THREE.Mesh(new THREE.CylinderGeometry(1.95, 2.22, 0.24, 18), this.mats.darkIron);
+    padOuter.position.y = 0.12;
+    const padTrim = new THREE.Mesh(new THREE.TorusGeometry(1.95, 0.09, 8, 22), this.mats.brass);
+    padTrim.rotation.x = Math.PI / 2;
+    padTrim.position.y = 0.26;
+    const goldRing = new THREE.Mesh(new THREE.TorusGeometry(1.42, 0.1, 10, 24), this.mats.gold);
     goldRing.rotation.x = Math.PI / 2;
-    goldRing.position.y = 0.35;
+    goldRing.position.y = 0.34;
     const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.2, 1.2, 0.08, 20),
+      new THREE.CylinderGeometry(1.32, 1.32, 0.08, 20),
       new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xeab308, emissiveIntensity: 0.75, transparent: true, opacity: 0.72 })
     );
-    beacon.position.y = 0.32;
-    const spinCoin = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.12, 20), this.mats.gold);
+    beacon.position.y = 0.3;
+
+    // Ornate arched brass balance-scale frame crowning the rear edge
+    const scalePillar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.18, 2.35, 10), this.mats.brass);
+    scalePillar.position.set(0, 1.35, -1.55);
+    const scaleFinial = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), this.mats.gold);
+    scaleFinial.position.set(0, 2.6, -1.55);
+    const scaleBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.1, 8), this.mats.gold);
+    scaleBeam.rotation.z = Math.PI / 2;
+    scaleBeam.position.set(0, 2.38, -1.55);
+    for (const sx of [-0.96, 0.96]) {
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.65, 6), this.mats.darkIron);
+      chain.position.set(sx, 2.04, -1.55);
+      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.24, 0.1, 12), this.mats.brass);
+      pan.position.set(sx, 1.72, -1.55);
+      sell.add(chain, pan);
+    }
+
+    const spinCoin = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.12, 22), this.mats.gold);
     spinCoin.rotation.x = Math.PI / 2;
-    spinCoin.position.y = 2.0;
-    sell.add(pad, goldRing, beacon, spinCoin);
+    spinCoin.position.y = 1.95;
+    const coinHalo = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.04, 7, 22), this.mats.brass);
+    coinHalo.position.y = 1.95;
+    coinHalo.rotation.x = Math.PI * 0.18;
+    sell.add(padOuter, padTrim, goldRing, beacon, scalePillar, scaleFinial, scaleBeam, spinCoin, coinHalo);
     sell.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.userData.station = 'sell'; } });
     this.scene.add(sell);
     this._townSellGroup = sell;
@@ -1049,8 +1105,8 @@ export class HydroDigGame {
     this.sellPos = new THREE.Vector3(17.5, 0.8, 2.5);
 
     // Floating crisp world labels on sprites
-    this._signShop = this._addWorldSign('HYDRO DEPOT [E]', 18.5, 4.3, -3.8, '#38d6f5');
-    this._signSell = this._addWorldSign('SELL SCALE [E]', 17.5, 3.4, 2.5, '#ffe07d');
+    this._signShop = this._addWorldSign('HYDRO DEPOT [E]', 18.5, 4.4, -3.8, '#38d6f5');
+    this._signSell = this._addWorldSign('SELL SCALE [E]', 17.5, 3.5, 2.5, '#ffe07d');
     this._signWash = this._addWorldSign('WASH PAN AT RIVER', 0, 2.2, -11.4, '#7dd3fc');
   }
 
@@ -1082,29 +1138,79 @@ export class HydroDigGame {
 
   _buildPlayerAvatar() {
     const g = new THREE.Group();
-    const torso = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.88, 0.4),
-      new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.7 })
-    );
-    torso.position.y = 1.05;
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.28, 12, 10),
-      new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.8 })
-    );
+    const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78 });
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, metalness: 0.25 });
+    const torsoMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.55, metalness: 0.12 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.78 });
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0x38d6f5, emissive: 0x0ea5e9, emissiveIntensity: 0.45, metalness: 0.85, roughness: 0.12,
+    });
+
+    // Capsule legs & rounded boots
+    for (const sx of [-0.15, 0.15]) {
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.115, 0.36, 4, 8), legMat);
+      leg.position.set(sx, 0.36, 0);
+      const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.09, 4, 8), bootMat);
+      boot.rotation.x = Math.PI / 2;
+      boot.position.set(sx, 0.1, 0.05);
+      g.add(leg, boot);
+    }
+
+    // Rounded capsule torso, brass belt & rounded shoulders/arms
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.42, 6, 12), torsoMat);
+    torso.scale.set(1.16, 1, 0.74);
+    torso.position.y = 1.06;
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.048, 6, 14), this.mats.brass);
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.set(1.18, 0.8, 1);
+    belt.position.y = 0.79;
+    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.032, 5, 14), this.mats.cloutium);
+    strap.rotation.x = Math.PI / 2;
+    strap.scale.set(1.14, 0.78, 1);
+    strap.position.y = 1.05;
+    for (const sx of [-0.39, 0.39]) {
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.088, 0.38, 4, 8), torsoMat);
+      arm.position.set(sx, 1.02, 0.02);
+      arm.rotation.z = sx < 0 ? 0.14 : -0.14;
+      g.add(arm);
+    }
+
+    // Sculpted head + sleek curved visor
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 12), skinMat);
     head.position.y = 1.72;
-    const hat = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.36, 0.16, 12),
+    const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.12, 12, 1, true, -0.78, 1.56), visorMat);
+    visor.position.set(0, 1.74, 0.01);
+
+    // Rounded hard hat w/ curved brim, top ridge crest & brass headlamp
+    const hatDome = new THREE.Mesh(
+      new THREE.SphereGeometry(0.31, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
       this.mats.gold
     );
-    hat.position.y = 1.94;
-    const legs = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.62, 0.34),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 })
-    );
-    legs.position.y = 0.31;
-    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.56, 0.25), this.mats.brass);
-    pack.position.set(0, 1.08, -0.3);
-    g.add(legs, torso, head, hat, pack);
+    hatDome.position.y = 1.82;
+    const hatBrim = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.046, 6, 16), this.mats.gold);
+    hatBrim.rotation.x = Math.PI / 2;
+    hatBrim.scale.set(1.04, 1.2, 0.65);
+    hatBrim.position.set(0, 1.83, 0.04);
+    const crest = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.32, 4, 8), this.mats.brass);
+    crest.rotation.x = Math.PI / 2;
+    crest.position.set(0, 2.09, -0.02);
+    const lampFrame = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.095, 0.09, 10), this.mats.darkIron);
+    lampFrame.rotation.x = Math.PI / 2;
+    lampFrame.position.set(0, 1.98, 0.28);
+    const lampLens = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 6), this.mats.lampBulb);
+    lampLens.position.set(0, 1.98, 0.32);
+
+    // Rounded pressurized miner backpack w/ dual mini canisters
+    const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.28, 5, 10), this.mats.brass);
+    pack.scale.set(1.15, 1, 0.66);
+    pack.position.set(0, 1.08, -0.28);
+    for (const sx of [-0.14, 0.14]) {
+      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.3, 4, 8), this.mats.darkIron);
+      tank.position.set(sx, 1.1, -0.35);
+      g.add(tank);
+    }
+
+    g.add(torso, belt, strap, head, visor, hatDome, hatBrim, crest, lampFrame, lampLens, pack);
     g.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
     g.visible = false;
     this.avatar = g;
@@ -2612,14 +2718,25 @@ export class HydroDigGame {
       const root = new THREE.Group();
       root.position.set(xOffsets[idx], 0, 26);
 
-      const pad = new THREE.Mesh(
-        new THREE.CylinderGeometry(4.2, 4.8, 0.7, 8),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.45 })
-      );
-      pad.position.y = 0.35;
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.42 });
+      const plinthMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.3 });
+      const accentMat = new THREE.MeshStandardMaterial({
+        color: def.color,
+        emissive: def.color,
+        emissiveIntensity: def.id === 'titan_obelisk' ? 0.38 : 0.78,
+        metalness: 0.86,
+        roughness: 0.16,
+      });
+
+      // Stepped octagonal monumental dais with corner buttress beacons
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 5.0, 0.72, 12), darkMat);
+      pad.position.y = 0.36;
+      const padLip = new THREE.Mesh(new THREE.TorusGeometry(4.1, 0.14, 7, 24), this.mats.brass);
+      padLip.rotation.x = Math.PI / 2;
+      padLip.position.y = 0.72;
 
       const glowRing = new THREE.Mesh(
-        new THREE.TorusGeometry(4.0, 0.16, 10, 32),
+        new THREE.TorusGeometry(3.85, 0.16, 10, 28),
         new THREE.MeshStandardMaterial({
           color: def.color,
           emissive: def.color,
@@ -2628,46 +2745,106 @@ export class HydroDigGame {
         })
       );
       glowRing.rotation.x = Math.PI / 2;
-      glowRing.position.y = 0.74;
+      glowRing.position.y = 0.76;
 
-      const stage1 = new THREE.Group(); // 25% base plinth
-      const plinth = new THREE.Mesh(
-        new THREE.CylinderGeometry(2.6, 3.2, 3.2, 8),
-        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.32 })
-      );
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2 + Math.PI / 4;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.46, 1.4, 8), plinthMat);
+        post.position.set(Math.cos(ang) * 4.05, 0.95, Math.sin(ang) * 4.05);
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), this.mats.brass);
+        cap.position.set(Math.cos(ang) * 4.05, 1.65, Math.sin(ang) * 4.05);
+        root.add(post, cap);
+      }
+
+      const stage1 = new THREE.Group(); // 25% sculpted flared base plinth
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 3.25, 3.1, 12), plinthMat);
       plinth.position.y = 2.2;
-      stage1.add(plinth);
+      const plinthCollar = new THREE.Mesh(new THREE.TorusGeometry(2.42, 0.2, 8, 22), this.mats.brass);
+      plinthCollar.rotation.x = Math.PI / 2;
+      plinthCollar.position.y = 3.65;
+      stage1.add(plinth, plinthCollar);
 
-      const stage2 = new THREE.Group(); // 50% rising body
-      const bodyGeo =
-        def.id === 'titan_obelisk' ? new THREE.CylinderGeometry(0.9, 2.2, 11, 4) :
-        def.id === 'crystal_tower' ? new THREE.OctahedronGeometry(2.3, 0) :
-        def.id === 'orbital_ring' ? new THREE.TorusGeometry(4.2, 0.52, 12, 36) :
-        new THREE.CylinderGeometry(1.8, 2.8, 12, 6);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: def.color,
-        emissive: def.color,
-        emissiveIntensity: def.id === 'titan_obelisk' ? 0.35 : 0.75,
-        metalness: 0.85,
-        roughness: 0.18,
-      });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = def.id === 'crystal_tower' ? 8.0 : def.id === 'orbital_ring' ? 9.5 : 8.5;
-      if (def.id === 'crystal_tower') body.scale.y = 2.3;
+      const stage2 = new THREE.Group(); // 50% iconic sculpted landmark body
+      const body = new THREE.Group();
+      if (def.id === 'titan_obelisk') {
+        body.position.y = 3.7;
+        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 2.05, 9.8, 8), accentMat);
+        spire.position.y = 4.9;
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.12, 1.8, 8), this.mats.gold);
+        cap.position.y = 10.6;
+        for (const ry of [2.5, 5.5, 8.2]) {
+          const r = 2.05 - (ry / 9.8) * 1.18;
+          const band = new THREE.Mesh(new THREE.TorusGeometry(r, 0.14, 7, 16), this.mats.brass);
+          band.rotation.x = Math.PI / 2;
+          band.position.y = ry;
+          body.add(band);
+        }
+        body.add(spire, cap);
+      } else if (def.id === 'crystal_tower') {
+        body.position.y = 8.0;
+        const main = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), accentMat);
+        main.scale.y = 2.4;
+        body.add(main);
+        for (let i = 0; i < 3; i++) {
+          const ang = (i * Math.PI * 2) / 3;
+          const shard = new THREE.Mesh(new THREE.OctahedronGeometry(1.1, 0), accentMat);
+          shard.scale.set(0.68, 2.1, 0.68);
+          shard.position.set(Math.cos(ang) * 1.85, -1.7, Math.sin(ang) * 1.85);
+          shard.rotation.z = Math.cos(ang) * -0.28;
+          shard.rotation.x = Math.sin(ang) * 0.28;
+          body.add(shard);
+        }
+      } else if (def.id === 'orbital_ring') {
+        body.position.y = 9.5;
+        const outer = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.48, 12, 30), accentMat);
+        const inner = new THREE.Mesh(new THREE.TorusGeometry(3.0, 0.26, 8, 24), this.mats.gold);
+        inner.rotation.y = Math.PI / 2;
+        inner.rotation.x = Math.PI / 4;
+        body.add(outer, inner);
+        for (let i = 0; i < 4; i++) {
+          const ang = (i * Math.PI) / 2;
+          const node = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 8), this.mats.brass);
+          node.position.set(Math.cos(ang) * 4.2, Math.sin(ang) * 4.2, 0);
+          body.add(node);
+        }
+      } else {
+        // infinity_citadel: domed tiered spire with flying buttress arches
+        body.position.y = 3.7;
+        const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.55, 8.8, 12), accentMat);
+        tower.position.y = 4.4;
+        const dome = new THREE.Mesh(new THREE.SphereGeometry(1.9, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), this.mats.gold);
+        dome.position.y = 8.75;
+        for (let i = 0; i < 4; i++) {
+          const arch = new THREE.Mesh(new THREE.TorusGeometry(2.7, 0.22, 8, 16, Math.PI * 0.52), this.mats.brass);
+          arch.rotation.y = (i * Math.PI) / 2;
+          arch.position.y = 0.6;
+          body.add(arch);
+        }
+        body.add(tower, dome);
+      }
       stage2.add(body);
 
-      const stage3 = new THREE.Group(); // 100% apex / halo / sky beam
-      const apex = new THREE.Mesh(
-        def.id === 'orbital_ring' ? new THREE.OctahedronGeometry(1.8, 0) : new THREE.TorusGeometry(3.2, 0.25, 10, 32),
-        new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: def.color,
-          emissiveIntensity: 1.5,
-          metalness: 0.9,
-          roughness: 0.08,
-        })
+      const stage3 = new THREE.Group(); // 100% crown halo / faceted apex / sky beam
+      const apex = new THREE.Group();
+      apex.position.y = def.id === 'orbital_ring' ? 9.5 : 15.2;
+      const apexMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: def.color,
+        emissiveIntensity: 1.5,
+        metalness: 0.9,
+        roughness: 0.08,
+      });
+      const halo = new THREE.Mesh(
+        def.id === 'orbital_ring' ? new THREE.OctahedronGeometry(1.8, 0) : new THREE.TorusGeometry(3.15, 0.24, 10, 28),
+        apexMat
       );
-      apex.position.y = def.id === 'orbital_ring' ? 9.5 : 15.0;
+      if (def.id !== 'orbital_ring') {
+        halo.rotation.x = Math.PI / 2;
+        const crownGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), apexMat);
+        crownGem.scale.y = 1.45;
+        apex.add(crownGem);
+      }
+      apex.add(halo);
       const beam = new THREE.Mesh(
         new THREE.CylinderGeometry(0.42, 0.9, 32, 10, 1, true),
         new THREE.MeshBasicMaterial({
@@ -2681,7 +2858,7 @@ export class HydroDigGame {
       beam.position.y = 22;
       stage3.add(apex, beam);
 
-      root.add(pad, glowRing, stage1, stage2, stage3);
+      root.add(pad, padLip, glowRing, stage1, stage2, stage3);
       this._monumentsGroup.add(root);
       this._monumentObjs[def.id] = { root, stage1, stage2, stage3, body, apex, glowRing };
     });
@@ -3243,55 +3420,132 @@ export class HydroDigGame {
     const accentCol = isHauler ? 0xfacc15 : 0x38d6f5;
     const glowCol = isHauler ? 0xf59e0b : 0xd946ef;
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyCol, metalness: 0.72, roughness: 0.25 });
-    const accentMat = new THREE.MeshStandardMaterial({ color: accentCol, metalness: 0.85, roughness: 0.18, emissive: accentCol, emissiveIntensity: 0.35 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 0.45, transparent: true, opacity: 0.7, roughness: 0.08 });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyCol, metalness: 0.76, roughness: 0.22 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: accentCol, metalness: 0.86, roughness: 0.18, emissive: accentCol, emissiveIntensity: 0.38 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 0.45, transparent: true, opacity: 0.72, roughness: 0.06, metalness: 0.35 });
     const thrusterMat = new THREE.MeshStandardMaterial({ color: glowCol, emissive: glowCol, emissiveIntensity: 2.2, roughness: 0.1 });
 
-    const w = isHauler ? 2.5 : 1.75;
-    const h = isHauler ? 0.95 : 0.6;
-    const d = isHauler ? 4.1 : 2.95;
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
-    chassis.position.y = isHauler ? 0.98 : 0.72;
-    g.add(chassis);
+    const w = isHauler ? 2.5 : 1.78;
+    const cy = isHauler ? 0.98 : 0.72;
+    const d = isHauler ? 4.1 : 3.05;
 
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.14, d + 0.06), accentMat);
-    trim.position.y = chassis.position.y + 0.08;
-    g.add(trim);
+    // Sleek sculpted rounded fuselage (capsule body + tapered aerodynamic nose cone)
+    const hull = new THREE.Mesh(
+      new THREE.CapsuleGeometry(isHauler ? 0.62 : 0.42, isHauler ? 2.65 : 1.95, 6, 14),
+      bodyMat
+    );
+    hull.rotation.x = Math.PI / 2;
+    hull.scale.set(isHauler ? 1.9 : 1.85, 1, isHauler ? 0.78 : 0.74);
+    hull.position.y = cy;
+    g.add(hull);
 
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.74, isHauler ? 0.78 : 0.56, d * 0.46), glassMat);
-    cab.position.set(0, chassis.position.y + h * 0.5 + 0.24, isHauler ? 0.55 : 0.1);
-    g.add(cab);
+    // Tapered front nose fairing
+    const nose = new THREE.Mesh(
+      new THREE.SphereGeometry(isHauler ? 0.88 : 0.62, 12, 8),
+      accentMat
+    );
+    nose.scale.set(isHauler ? 1.2 : 1.15, isHauler ? 0.42 : 0.38, 1.0);
+    nose.position.set(0, cy - 0.04, d * 0.44);
+    g.add(nose);
+
+    // Sculpted side neon strake pods
+    for (const sx of [-1, 1]) {
+      const sponson = new THREE.Mesh(
+        new THREE.CapsuleGeometry(isHauler ? 0.28 : 0.2, isHauler ? 2.7 : 1.9, 5, 10),
+        bodyMat
+      );
+      sponson.rotation.x = Math.PI / 2;
+      sponson.position.set(sx * (w * 0.46), cy - 0.06, isHauler ? -0.15 : -0.1);
+      const neonStrip = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.055, isHauler ? 2.55 : 1.85, 4, 8),
+        accentMat
+      );
+      neonStrip.rotation.x = Math.PI / 2;
+      neonStrip.position.set(sx * (w * 0.56), cy + 0.04, isHauler ? -0.15 : -0.05);
+      g.add(sponson, neonStrip);
+    }
+
+    // Curved teardrop glass canopy
+    const canopy = new THREE.Mesh(
+      new THREE.SphereGeometry(isHauler ? 0.92 : 0.68, 14, 10),
+      glassMat
+    );
+    canopy.scale.set(isHauler ? 0.96 : 0.92, isHauler ? 0.58 : 0.54, isHauler ? 1.32 : 1.28);
+    canopy.position.set(0, cy + (isHauler ? 0.48 : 0.36), isHauler ? 0.62 : 0.14);
+    const canopyFrame = new THREE.Mesh(
+      new THREE.TorusGeometry(isHauler ? 0.86 : 0.64, 0.055, 6, 18, Math.PI),
+      accentMat
+    );
+    canopyFrame.rotation.x = Math.PI * 0.12;
+    canopyFrame.position.set(0, cy + (isHauler ? 0.4 : 0.28), isHauler ? 0.55 : 0.1);
+    g.add(canopy, canopyFrame);
+
+    // Swept rear aero spoiler & tail fin
+    const spoilerBar = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.075, w * 0.92, 4, 8),
+      accentMat
+    );
+    spoilerBar.rotation.z = Math.PI / 2;
+    spoilerBar.position.set(0, cy + (isHauler ? 0.95 : 0.62), -d * 0.44);
+    for (const sx of [-1, 1]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.18, isHauler ? 0.95 : 0.65, 4), bodyMat);
+      fin.scale.set(0.28, 1, 1.55);
+      fin.position.set(sx * (w * 0.36), cy + (isHauler ? 0.55 : 0.34), -d * 0.42);
+      fin.rotation.x = -0.35;
+      g.add(fin);
+    }
+    g.add(spoilerBar);
 
     if (isHauler) {
-      const bay = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.62, 1.55), bodyMat);
-      bay.position.set(0, chassis.position.y + 0.62, -1.05);
-      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), thrusterMat);
-      core.position.set(0, chassis.position.y + 1.05, -1.05);
+      // Heavy sculpted cargo reactor bay with brass containment arches & floating crystal core
+      const bay = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.96, 1.5, 10), bodyMat);
+      bay.rotation.x = Math.PI / 2;
+      bay.scale.set(1.12, 1, 0.66);
+      bay.position.set(0, cy + 0.52, -1.05);
+      for (const az of [-0.6, -1.05, -1.5]) {
+        const rib = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.065, 6, 14, Math.PI), accentMat);
+        rib.position.set(0, cy + 0.58, az);
+        g.add(rib);
+      }
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 0), thrusterMat);
+      core.position.set(0, cy + 1.08, -1.05);
       g.add(bay, core);
       this._vehicleThrusters.push(core);
     }
 
+    // Quad ducted hover-thruster nacelles (torus shroud + glowing conical exhaust plume)
     const podOffsets = isHauler
-      ? [[-1.38, 0.45, -1.2], [1.38, 0.45, -1.2], [-1.38, 0.45, 1.2], [1.38, 0.45, 1.2]]
-      : [[-0.98, 0.36, -0.92], [0.98, 0.36, -0.92], [-0.98, 0.36, 0.92], [0.98, 0.36, 0.92]];
+      ? [[-1.42, 0.46, -1.2], [1.42, 0.46, -1.2], [-1.42, 0.46, 1.2], [1.42, 0.46, 1.2]]
+      : [[-1.02, 0.36, -0.92], [1.02, 0.36, -0.92], [-1.02, 0.36, 0.92], [1.02, 0.36, 0.92]];
+    const podR = isHauler ? 0.42 : 0.31;
     for (const [px, py, pz] of podOffsets) {
-      const pod = new THREE.Mesh(new THREE.CylinderGeometry(isHauler ? 0.42 : 0.3, isHauler ? 0.48 : 0.34, 0.28, 12), accentMat);
-      pod.position.set(px, py + 0.14, pz);
-      const glow = new THREE.Mesh(new THREE.CylinderGeometry(isHauler ? 0.32 : 0.22, isHauler ? 0.22 : 0.14, 0.14, 12), thrusterMat);
+      const shroud = new THREE.Mesh(new THREE.TorusGeometry(podR, podR * 0.24, 7, 14), accentMat);
+      shroud.rotation.x = Math.PI / 2;
+      shroud.position.set(px, py + 0.14, pz);
+      const glow = new THREE.Mesh(new THREE.ConeGeometry(podR * 0.72, 0.26, 10), thrusterMat);
+      glow.rotation.x = Math.PI;
       glow.position.set(px, py - 0.04, pz);
-      g.add(pod, glow);
+      g.add(shroud, glow);
       this._vehicleThrusters.push(glow);
     }
 
+    // Rear twin booster nozzles + curved front headlights
+    for (const sx of [-1, 1]) {
+      const rearJet = new THREE.Mesh(new THREE.ConeGeometry(isHauler ? 0.28 : 0.18, 0.36, 10), thrusterMat);
+      rearJet.rotation.x = -Math.PI / 2;
+      rearJet.position.set(sx * (w * 0.24), cy - 0.02, -d * 0.52);
+      g.add(rearJet);
+      this._vehicleThrusters.push(rearJet);
+    }
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
-    for (const lx of [-w * 0.32, w * 0.32]) {
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), lampMat);
-      bulb.position.set(lx, chassis.position.y + 0.05, d * 0.52);
+    for (const lx of [-w * 0.3, w * 0.3]) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), lampMat);
+      bulb.scale.set(1.25, 0.7, 0.7);
+      bulb.position.set(lx, cy + 0.02, d * 0.5);
       g.add(bulb);
     }
     const headlight = new THREE.PointLight(0xfff3b0, 0, isHauler ? 24 : 18, 1.4);
-    headlight.position.set(0, chassis.position.y + 0.6, d * 0.6 + 1.5);
+    headlight.position.set(0, cy + 0.6, d * 0.6 + 1.5);
     headlight.visible = !!this.gfx?.pointLights;
     g.add(headlight);
     this._vehicleLight = headlight;

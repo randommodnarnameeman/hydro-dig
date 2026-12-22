@@ -169,19 +169,34 @@ function createRoundedRect(ctx, x, y, w, h, r) {
 let _sharedAvatarGeoms = null;
 function getSharedAvatarGeoms() {
   if (_sharedAvatarGeoms) return _sharedAvatarGeoms;
+  const torso = new THREE.CapsuleGeometry(0.28, 0.42, 6, 12);
+  torso.scale(1.16, 1, 0.74);
+  const stripe = new THREE.TorusGeometry(0.27, 0.036, 5, 14);
+  stripe.rotateX(Math.PI / 2);
+  stripe.scale(1.15, 1, 0.78);
+  const pack = new THREE.CapsuleGeometry(0.18, 0.28, 5, 10);
+  pack.scale(1.12, 1, 0.65);
+  const hatBrim = new THREE.TorusGeometry(0.31, 0.044, 6, 16);
+  hatBrim.rotateX(Math.PI / 2);
+  hatBrim.scale(1.04, 0.65, 1.18);
+  const hatCrest = new THREE.CapsuleGeometry(0.042, 0.3, 4, 8);
+  hatCrest.rotateX(Math.PI / 2);
+  const lamp = new THREE.CylinderGeometry(0.075, 0.082, 0.08, 10);
+  lamp.rotateX(Math.PI / 2);
   _sharedAvatarGeoms = {
-    leg: new THREE.BoxGeometry(0.24, 0.62, 0.28),
-    torso: new THREE.BoxGeometry(0.68, 0.86, 0.4),
-    stripe: new THREE.BoxGeometry(0.7, 0.1, 0.42),
-    pack: new THREE.BoxGeometry(0.46, 0.52, 0.24),
-    head: new THREE.SphereGeometry(0.28, 12, 10),
-    eye: new THREE.BoxGeometry(0.06, 0.06, 0.05),
-    hatDome: new THREE.SphereGeometry(0.31, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    hatBrim: new THREE.CylinderGeometry(0.36, 0.38, 0.06, 14),
-    lamp: new THREE.BoxGeometry(0.16, 0.1, 0.09),
+    leg: new THREE.CapsuleGeometry(0.115, 0.36, 4, 8),
+    torso,
+    stripe,
+    pack,
+    head: new THREE.SphereGeometry(0.27, 14, 12),
+    eye: new THREE.CylinderGeometry(0.28, 0.28, 0.11, 12, 1, true, -0.78, 1.56),
+    hatDome: new THREE.SphereGeometry(0.31, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    hatBrim,
+    hatCrest,
+    lamp,
     ring: new THREE.RingGeometry(0.45, 0.62, 24),
-    arm: new THREE.BoxGeometry(0.18, 0.52, 0.18),
-    handle: new THREE.CylinderGeometry(0.035, 0.035, 0.85, 8),
+    arm: new THREE.CapsuleGeometry(0.085, 0.36, 4, 8),
+    handle: new THREE.CylinderGeometry(0.032, 0.036, 0.85, 8),
     toolHead: new THREE.OctahedronGeometry(0.17, 0),
   };
   return _sharedAvatarGeoms;
@@ -356,11 +371,11 @@ function createRemoteAvatarMesh(name, color) {
   const head = new THREE.Mesh(g.head, headMat);
   head.position.y = 1.72;
 
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-  const eyeL = new THREE.Mesh(g.eye, eyeMat);
-  eyeL.position.set(-0.09, 1.74, 0.25);
-  const eyeR = new THREE.Mesh(g.eye, eyeMat);
-  eyeR.position.set(0.09, 1.74, 0.25);
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x38d6f5, emissive: 0x0ea5e9, emissiveIntensity: 0.45, metalness: 0.85, roughness: 0.12, side: THREE.DoubleSide,
+  });
+  const visor = new THREE.Mesh(g.eye, eyeMat);
+  visor.position.set(0, 1.74, 0.01);
 
   const hatMat = new THREE.MeshStandardMaterial({
     color: accent,
@@ -372,7 +387,9 @@ function createRemoteAvatarMesh(name, color) {
   const hatDome = new THREE.Mesh(g.hatDome, hatMat);
   hatDome.position.y = 1.82;
   const hatBrim = new THREE.Mesh(g.hatBrim, hatMat);
-  hatBrim.position.y = 1.84;
+  hatBrim.position.set(0, 1.83, 0.04);
+  const hatCrest = new THREE.Mesh(g.hatCrest, hatMat);
+  hatCrest.position.set(0, 2.09, -0.02);
 
   const lampMat = new THREE.MeshStandardMaterial({
     color: 0xfef9c3,
@@ -381,7 +398,7 @@ function createRemoteAvatarMesh(name, color) {
     roughness: 0.1,
   });
   const lamp = new THREE.Mesh(g.lamp, lampMat);
-  lamp.position.set(0, 1.98, 0.28);
+  lamp.position.set(0, 1.98, 0.29);
 
   const ringMat = new THREE.MeshBasicMaterial({
     color: accent,
@@ -414,7 +431,7 @@ function createRemoteAvatarMesh(name, color) {
   toolHead.position.set(0, 0.15, 0.72);
   toolPivot.add(arm, handle, toolHead);
 
-  group.add(leftLeg, rightLeg, torso, stripe, pack, head, eyeL, eyeR, hatDome, hatBrim, lamp, ring, toolPivot);
+  group.add(leftLeg, rightLeg, torso, stripe, pack, head, visor, hatDome, hatBrim, hatCrest, lamp, ring, toolPivot);
   group.traverse((o) => {
     if (o.isMesh && o !== ring) o.castShadow = true;
   });
