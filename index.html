@@ -18,6 +18,7 @@
     <div id="crosshair">
       <div class="ch-dot"></div>
       <div class="ch-ring"></div>
+      <div id="ch-cooldown" class="ch-cooldown" aria-hidden="true"></div>
     </div>
 
     <!-- Interaction prompt near crosshair -->
@@ -58,7 +59,10 @@
 
       <div class="hud-group hud-actions">
         <button id="btn-shop" type="button" class="hud-btn primary" title="Open Shop &amp; Upgrades (B)" aria-label="Open Shop and Upgrades">
-          <span aria-hidden="true">🛒</span> Shop <kbd>B</kbd>
+          <span aria-hidden="true">🛒</span> Shop <span id="shop-afford-badge" class="afford-badge hidden" title="Affordable upgrades &amp; items">0</span> <kbd>B</kbd>
+        </button>
+        <button id="btn-sites" type="button" class="hud-btn sites-btn" title="Travel Between 6 Dig Sites (G)" aria-label="Open Dig Sites map">
+          <span aria-hidden="true">🗺</span> <span id="site-btn-label">Sites</span> <kbd>G</kbd>
         </button>
         <button id="btn-inventory" type="button" class="hud-btn" title="Ore Vault &amp; Claim Ledger (Tab / I)" aria-label="Open Ore Vault and Claim Ledger">
           <span aria-hidden="true">🎒</span> Vault <kbd>I</kbd>
@@ -78,6 +82,21 @@
         <button id="btn-audio" type="button" class="hud-btn icon-only" title="Mute / Unmute Sound" aria-label="Mute sound" aria-pressed="false">
           🔊
         </button>
+        <button id="btn-minimap" type="button" class="hud-btn icon-only active-toggle" title="Toggle Live Minimap (N)" aria-label="Toggle live minimap" aria-pressed="true">
+          🧭
+        </button>
+        <button id="btn-ping" type="button" class="hud-btn icon-only" title="Drop Squad Waypoint Ping (P)" aria-label="Drop squad waypoint ping">
+          📍
+        </button>
+        <button id="btn-quick-say" type="button" class="hud-btn icon-only" title="1-Click Quick-Say Callouts (V)" aria-label="Open quick-say callouts" aria-pressed="false">
+          💬
+        </button>
+        <button id="btn-vehicle" type="button" class="hud-btn hidden" title="Enter / Exit Aether Vehicle (F)" aria-label="Enter or exit vehicle" aria-pressed="false">
+          🛸 <span id="vehicle-btn-label">Drive</span> <kbd>F</kbd>
+        </button>
+        <button id="btn-compact-hud" type="button" class="hud-btn icon-only" title="Toggle Compact HUD (H)" aria-label="Toggle compact HUD" aria-pressed="false">
+          ◫
+        </button>
         <button id="btn-menu" type="button" class="hud-btn icon-only" title="Save / Controls / Settings" aria-label="Open game menu">
           ⚙
         </button>
@@ -95,6 +114,15 @@
         <div id="contract-fill" class="contract-fill" style="width: 0%"></div>
       </div>
       <div id="contract-progress" class="contract-progress">0 / 3 Dirt Dug</div>
+      <div id="first-steps" class="first-steps hidden" aria-label="First steps checklist">
+        <div class="first-steps-head">
+          <span>QUICK START</span>
+          <button id="btn-dismiss-steps" type="button" class="steps-dismiss" title="Hide checklist" aria-label="Hide quick start checklist">✕</button>
+        </div>
+        <div class="step-row" data-step="dig"><span class="step-check">○</span> Dig Dirt</div>
+        <div class="step-row" data-step="pan"><span class="step-check">○</span> Pan at River</div>
+        <div class="step-row" data-step="place"><span class="step-check">○</span> Place Drill / Pipe</div>
+      </div>
     </aside>
 
     <!-- Water Bucket / Pan / Placement status badge (top-right under buttons) -->
@@ -124,8 +152,38 @@
     <!-- Toast notification container -->
     <div id="toast-container" role="status" aria-live="polite" aria-relevant="additions"></div>
 
+    <!-- 9.7 Golden 2× Co-op Frenzy HUD Banner -->
+    <div id="coop-frenzy-banner" class="coop-frenzy-banner hidden" role="status" aria-live="polite">
+      <span class="frenzy-bolt" aria-hidden="true">⚡</span>
+      <span class="frenzy-label">2× CO-OP FRENZY</span>
+      <span id="coop-frenzy-timer" class="frenzy-timer">60s</span>
+      <span class="frenzy-sub">2× Value &amp; Luck!</span>
+    </div>
+
+    <!-- 9.7 Self 1st-person Speech Bubble (also mirrored in 3D above avatar in 3rd person) -->
+    <div id="self-speech-bubble" class="self-speech-bubble hidden" role="status" aria-live="polite"></div>
+
+    <!-- 9.7 Live Top-Down Minimap (toggle with N) -->
+    <aside id="hydro-minimap" class="hydro-minimap" aria-label="Live dig site minimap">
+      <div class="minimap-head">
+        <span id="minimap-site-label" class="minimap-site">Riverbank</span>
+        <span class="minimap-hint">N</span>
+      </div>
+      <canvas id="hydro-minimap-canvas" width="168" height="146"></canvas>
+      <div class="minimap-legend">
+        <span><i class="lg-dot lg-wet"></i>PSI</span>
+        <span><i class="lg-dot lg-dry"></i>Dry</span>
+        <span><i class="lg-dot lg-belt"></i>Belt</span>
+      </div>
+    </aside>
+
     <!-- Bottom Hotbar -->
     <div id="hud-bottom">
+      <div id="quick-say-bar" class="quick-say-bar hidden" role="toolbar" aria-label="Quick co-op callouts"></div>
+      <div id="hotbar-inspector" class="hotbar-inspector" aria-live="polite">
+        <span id="insp-name" class="insp-name">Rusty Shovel</span>
+        <span id="insp-meta" class="insp-meta">Lv 1 • Dig terrain</span>
+      </div>
       <div id="control-hints">
         <span><kbd>WASD</kbd> Move</span>
         <span><kbd>Mouse</kbd> Look</span>
@@ -134,8 +192,27 @@
         <span><kbd>R</kbd> Rotate</span>
         <span><kbd>X</kbd> Pick Up Machine</span>
         <span><kbd>B</kbd> Shop</span>
+        <span><kbd>G</kbd> Dig Sites</span>
       </div>
       <div id="hotbar"></div>
+    </div>
+
+    <!-- DIG SITES TRAVEL MODAL -->
+    <div id="sites-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sites-modal-title">
+      <div class="modal-backdrop" data-close="sites-modal" aria-hidden="true"></div>
+      <div class="modal-panel sites-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="sites-modal-title">🗺 Valley Dig Sites (6 Biomes)</h2>
+            <p class="modal-sub">Each claim saves its own excavated pit, machines &amp; pipes — higher biomes pay up to 9.0×!</p>
+          </div>
+          <div class="modal-header-right">
+            <div class="modal-cash">◈ <span id="sites-cash">$0</span></div>
+            <button type="button" class="close-btn" data-close="sites-modal" aria-label="Close dig sites">✕</button>
+          </div>
+        </div>
+        <div id="sites-grid" class="sites-grid"></div>
+      </div>
     </div>
 
     <!-- SHOP & UPGRADES MODAL -->
@@ -164,6 +241,13 @@
 
         <div class="shop-filter-row">
           <input id="shop-search" type="search" aria-label="Search shop items" placeholder="Search items, drills, pipes, upgrades..." />
+          <select id="shop-sort" class="shop-sort" aria-label="Sort shop items">
+            <option value="default">Sort: Featured</option>
+            <option value="affordable">Sort: Affordable First</option>
+            <option value="price-asc">Sort: Price Low→High</option>
+            <option value="price-desc">Sort: Price High→Low</option>
+            <option value="tier">Sort: Tier</option>
+          </select>
           <span id="shop-count" class="shop-count" aria-live="polite">0 items</span>
         </div>
 
@@ -209,6 +293,23 @@
           <h2 id="menu-modal-title">⚙ Game Menu</h2>
           <button type="button" class="close-btn" data-close="menu-modal" aria-label="Close game menu">✕</button>
         </div>
+        <div class="settings-sliders">
+          <label class="slider-row" for="opt-volume">
+            <span>Master Volume</span>
+            <span id="opt-volume-val" class="slider-val">95%</span>
+            <input id="opt-volume" type="range" min="0" max="100" step="5" value="95" />
+          </label>
+          <label class="slider-row" for="opt-music">
+            <span>Music Volume</span>
+            <span id="opt-music-val" class="slider-val">38%</span>
+            <input id="opt-music" type="range" min="0" max="100" step="2" value="38" />
+          </label>
+          <label class="slider-row" for="opt-sens">
+            <span>Mouse Sensitivity</span>
+            <span id="opt-sens-val" class="slider-val">1.0×</span>
+            <input id="opt-sens" type="range" min="0.4" max="2.2" step="0.1" value="1.0" />
+          </label>
+        </div>
         <div class="menu-actions">
           <button id="btn-save-now" type="button" class="hud-btn primary">💾 Save Progress</button>
           <button id="btn-unstuck" type="button" class="hud-btn">🧭 Teleport to Claim</button>
@@ -230,6 +331,7 @@
             <li><kbd>C</kbd> — Toggle 1st Person / 3rd Person Builder View</li>
             <li><kbd>B</kbd> — Open Hydro Depot Shop &nbsp;|&nbsp; <kbd>I / Tab</kbd> — Vault &nbsp;|&nbsp; <kbd>Q</kbd> — Quick Sell</li>
             <li><kbd>M</kbd> — Auto-Magnet toggle &nbsp;|&nbsp; <kbd>T</kbd> — Day / Golden / Night cycle</li>
+            <li><kbd>N</kbd> — Live Minimap &nbsp;|&nbsp; <kbd>P</kbd> — Drop Squad Waypoint &nbsp;|&nbsp; <kbd>V</kbd> — Quick-Say &nbsp;|&nbsp; <kbd>F</kbd> — Enter/Exit Vehicle</li>
           </ul>
         </div>
       </div>
@@ -238,17 +340,17 @@
     <!-- START OVERLAY -->
     <div id="start-overlay">
       <div class="start-card">
-        <div class="start-badge">3D MINING • WATER PIPES • AUTOMATION</div>
+        <div class="start-badge">6 DIG SITES • 90+ UPGRADES • PBR + HDRI</div>
         <h1 class="start-title">HYDRO <span>DIG</span></h1>
         <p class="start-desc">
-          Carve deep layered pits, pan glittering river gold, rig pressurized water pipes,
-          automate drills, conveyors &amp; smelters, and unlock over <strong>50+ machines, tools &amp; 3D upgrades</strong>.
+          Carve deep layered pits across <strong>6 distinct 3D biomes</strong>, pan river gold, rig pressurized water pipes,
+          automate drills up to <strong>Mk.VI Orbital Lasers</strong>, and unlock <strong>92 machines, tools, upgrades &amp; relics</strong>!
         </p>
         <div class="start-features">
-          <span>⛏ Diggable 3D Pits</span>
+          <span>🗺 6 Dig Sites</span>
           <span>≈ Live Water Pressure</span>
-          <span>⚙ Drills &amp; Conveyors</span>
-          <span>💎 Gems &amp; Smelting</span>
+          <span>⚙ Drills Mk.I–VI</span>
+          <span>📜 22 Contracts</span>
         </div>
         <div class="start-btns">
           <button id="btn-play" type="button" class="play-btn">▶ Start Mining</button>
@@ -259,5 +361,7 @@
     </div>
 
     <script type="module" src="/src/main.js"></script>
+    <a href="/" style="position:fixed;top:10px;left:10px;z-index:9999;padding:6px 11px;border-radius:8px;background:rgba(12,18,30,0.78);border:1px solid rgba(255,255,255,0.22);color:#e2e8f0;font:800 11px/1 system-ui,sans-serif;letter-spacing:0.08em;text-decoration:none;backdrop-filter:blur(8px);">← ARCADE</a>
+    <script src="/shared/accounts.js"></script>
   </body>
 </html>

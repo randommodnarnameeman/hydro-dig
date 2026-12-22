@@ -1,5 +1,12 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import {
+  DIG_SITES,
+  getDigSite,
   RESOURCES,
   SHOP_ITEMS,
   CONTRACTS,
@@ -17,6 +24,9 @@ import {
   createHelperDrone,
 } from './models.js';
 import { SoundEngine } from './audio.js';
+import { HydroMultiplayer } from './multiplayer.js';
+import { HydroMinimap } from './minimap.js';
+import { initTouchControls, isTouchDevice } from './touch.js';
 
 const SAVE_KEY = 'hydro_dig_save_v1';
 const CELL = 2; // 2m grid
@@ -40,6 +50,8 @@ export class HydroDigGame {
 
     // Input state
     this.keys = {};
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
     this.mouseDown = false;
     this.rightMouseDown = false;
     this.draggingLook = false;
@@ -55,6 +67,13 @@ export class HydroDigGame {
 
     // Camera & player
     this.cameraMode = 'fp'; // 'fp' | 'tp'
+    this.mouseSens = 1.0;
+    try {
+      const savedSens = Number(localStorage.getItem('hydro_dig_sens_v1'));
+      if (Number.isFinite(savedSens) && savedSens >= 0.4 && savedSens <= 2.2) {
+        this.mouseSens = savedSens;
+      }
+    } catch {}
     this.player = {
       x: 0,
       y: 0,
@@ -95,8 +114,19 @@ export class HydroDigGame {
     this.decorGroups = {};
     this.maxPressure = 0;
 
+    // 9.7 Exclusive Aether Vehicles state
+    this.drivingVehicle = null; // null | 'aether_buggy' | 'star_hauler'
+    this.vehicleMesh = null;
+    this.vehiclePos = new THREE.Vector3(14, 0, -6.5);
+    this.vehicleYaw = Math.PI;
+    this._vehicleThrusters = [];
+    this._vehicleLight = null;
+    this._vehicleTypeBuilt = null;
+
     // Default persistent state
     this.state = this._createDefaultState();
+    this._econRewardMult = 1;
+    this._initEconomyLogger();
 
     // Initialize Three.js
     this._initThree();
@@ -107,7 +137,15 @@ export class HydroDigGame {
     this._buildPlayerAvatar();
     this._buildViewTool();
     this._buildGhostPreview();
+    this._biomePropsGroup = new THREE.Group();
+    this.scene.add(this._biomePropsGroup);
+    this._applySiteAtmosphere(this.getCurrentSite(), true);
     this._placeStarterSetup();
+    this.mp = new HydroMultiplayer(this);
+    this.minimap = new HydroMinimap(this, document.getElementById('hydro-minimap-canvas'));
+    this._isMobilePerf = isTouchDevice();
+    this._ambientEmitAccum = 0;
+    initTouchControls(this);
 
     // Check existing save
     this.hasSave = !!localStorage.getItem(SAVE_KEY);
@@ -115,9 +153,15 @@ export class HydroDigGame {
     // Bind events
     this._bindEvents();
 
+    // 9.7 Exclusive Aether Vehicles + Manual Tool Cooldown
+    this._toolCooldown = 0;
+    this._toolCooldownMax = 0.5;
+    this._cooldownRingEl = document.getElementById('ch-cooldown');
+
     // First water pass & UI sync
     this._recomputeWaterNetwork();
     this._syncHotbarAndTools();
+    this._syncVehicleButton();
     this.ui.syncAll(this);
 
     // Start render loop (live animated world behind title screen!)
@@ -153,8 +197,13 @@ export class HydroDigGame {
         machinesPlaced: 0,
         maxPressure: 0,
         totalEarned: 220,
+        upgradesBought: 0,
+        sitesUnlocked: 1,
       },
       contractIndex: 0,
+      currentSite: 'riverbank',
+      unlockedSites: ['riverbank'],
+      sites: {},
       cellDepths: {},
       placedMachines: [],
     };
@@ -171,13 +220,51 @@ export class HydroDigGame {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x88c9f0);
-    this.scene.fog = new THREE.FogExp2(0x9bd2f2, 0.012);
+    this.scene.fog = new THREE.FogExp2(0x9bd2f2, 0.0095);
 
-    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 240);
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 320);
     this.scene.add(this.camera);
+
+    // PMREM IBL & HDR Bloom (preserved from PR #38/#40)
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.pmrem.compileEquirectangularShader();
+    this._envRT = null;
+    this.composer = null;
+    this.bloomPass = null;
+    try {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.5)), Math.max(1, Math.floor(window.innerHeight * 0.5))),
+        0.28,
+        0.38,
+        0.88
+      );
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    } catch (err) {
+      console.warn('Bloom fallback to direct render:', err);
+      this.composer = null;
+    }
 
     this.tex = createTextures();
     this.mats = createSharedMaterials(this.tex);
+    this._texLoader = new THREE.TextureLoader();
+    this._hdrEnvRT = null;
+    this._hdrBgTex = null;
+    try {
+      new RGBELoader().load('./pbr/sky_day.hdr', (hdrTex) => {
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        this._hdrBgTex = hdrTex;
+        this._hdrEnvRT = this.pmrem.fromEquirectangular(hdrTex);
+        const site = this.getCurrentSite();
+        if (this.timeOfDay === 0 && site.useHdrDay) {
+          this.scene.environment = this._hdrEnvRT.texture;
+          this.scene.background = hdrTex;
+          if (this.skyDome) this.skyDome.visible = false;
+        }
+      });
+    } catch (_) {}
 
     this.terrainGroup = new THREE.Group();
     this.machineGroup = new THREE.Group();
@@ -185,6 +272,30 @@ export class HydroDigGame {
     this.particleGroup = new THREE.Group();
     this.veinGroup = new THREE.Group();
     this.scene.add(this.terrainGroup, this.veinGroup, this.machineGroup, this.itemGroup, this.particleGroup);
+  }
+
+  _applyRealPBR(mat, name, rx = 1, ry = 1, normalScale = 0.85) {
+    if (!this._texLoader) return;
+    const prep = (t, isColor) => {
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.anisotropy = 4;
+      t.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      return t;
+    };
+    this._texLoader.load(`./pbr/${name}_diff.jpg`, (t) => { mat.map = prep(t, true); mat.needsUpdate = true; });
+    this._texLoader.load(`./pbr/${name}_nor.jpg`, (t) => { mat.normalMap = prep(t, false); mat.normalScale = new THREE.Vector2(normalScale, normalScale); mat.needsUpdate = true; });
+    this._texLoader.load(`./pbr/${name}_rough.jpg`, (t) => { mat.roughnessMap = prep(t, false); mat.roughness = 1; mat.needsUpdate = true; });
+  }
+
+  _rebuildEnvMap() {
+    if (!this.pmrem || !this.skyMat) return;
+    const tmp = new THREE.Scene();
+    tmp.add(new THREE.Mesh(new THREE.SphereGeometry(20, 16, 12), this.skyMat));
+    if (this._envRT) this._envRT.dispose();
+    this._envRT = this.pmrem.fromScene(tmp, 0.04);
+    this.scene.environment = this._envRT.texture;
   }
 
   _buildSkyAndLights() {
@@ -212,6 +323,65 @@ export class HydroDigGame {
     this.sunMesh.position.set(56, 68, 42);
     this.scene.add(this.sunMesh);
 
+    // Procedural PBR Sky Dome (clouds, sun glow & night stars — preserved from PR #38/#40)
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uZenith: { value: new THREE.Color(0x2868e8) },
+        uHorizon: { value: new THREE.Color(0xc4e0f0) },
+        uSunDir: { value: new THREE.Vector3(28, 42, 22).normalize() },
+        uSunCol: { value: new THREE.Color(0xfff4d6) },
+        uNight: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime, uNight;
+        uniform vec3 uZenith, uHorizon, uSunDir, uSunCol;
+        varying vec3 vDir;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p){
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y);
+        }
+        float fbm(vec2 p){
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.05; a *= 0.5; }
+          return v;
+        }
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = pow(clamp(d.y, 0.0, 1.0), 0.58);
+          vec3 col = mix(uHorizon, uZenith, h);
+          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+          col += uSunCol * pow(sunDot, 220.0) * (1.8 * (1.0 - uNight));
+          col += uSunCol * pow(sunDot, 10.0) * (0.28 * (1.0 - uNight));
+          if (d.y > 0.02) {
+            vec2 uv = d.xz / (d.y + 0.16) * 1.4 + vec2(uTime * 0.008, uTime * 0.003);
+            float cl = smoothstep(0.49, 0.78, fbm(uv));
+            vec3 cCol = mix(uHorizon * 1.05, vec3(1.0, 0.97, 0.92), 0.5 + 0.35 * (1.0 - uNight));
+            col = mix(col, cCol, cl * smoothstep(0.02, 0.22, d.y) * (0.58 - uNight * 0.35));
+          }
+          if (uNight > 0.2 && d.y > 0.05) {
+            float st = pow(hash(floor(d.xz / (d.y + 0.05) * 90.0)), 42.0);
+            col += vec3(1.0, 0.96, 0.9) * st * uNight * 1.4;
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(260, 28, 18), this.skyMat);
+    this.scene.add(this.skyDome);
+    this._rebuildEnvMap();
+
     // Fluffy stylized clouds
     this.clouds = [];
     const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
@@ -235,6 +405,8 @@ export class HydroDigGame {
 
   _buildEnvironment() {
     const grassMat = new THREE.MeshStandardMaterial({ map: this.tex.grass, roughness: 0.94 });
+    this._applyRealPBR(grassMat, 'grass', 10, 10, 0.9);
+    this._envGroundMat = grassMat;
 
     // Large surrounding ground plane with cutout visual (we place strips around the dig pit & river)
     const makeStrip = (w, d, x, z, y = -0.5, mat = grassMat) => {
@@ -245,19 +417,15 @@ export class HydroDigGame {
       return m;
     };
 
-    // Dig pit sits x in [-11, 11], z in [-11, 11]
-    // South bank
-    makeStrip(140, 60, 0, 41, -0.5);
-    // West bank
-    makeStrip(60, 22, -41, 0, -0.5);
-    // East bank (includes town market!)
-    makeStrip(60, 22, 41, 0, -0.5);
-    // North far bank beyond river (river is z in [-19, -11])
-    makeStrip(140, 50, 0, -44, -0.5);
+    // Dig pit sits x in [-edge, edge], z in [-edge, edge] (scales 11x11 up to 21x21!)
+    this._envSouthBank = makeStrip(140, 60, 0, 41, -0.5);
+    this._envWestBank = makeStrip(60, 22, -41, 0, -0.5);
+    this._envEastBank = makeStrip(60, 22, 41, 0, -0.5);
+    this._envNorthBank = makeStrip(140, 50, 0, -44, -0.5);
 
     // Riverbed under water
     const bedMat = new THREE.MeshStandardMaterial({ color: 0x3b6070, roughness: 0.95 });
-    makeStrip(140, 10, 0, -15, -2.0, bedMat);
+    this._envRiverBed = makeStrip(140, 10, 0, -15, -2.0, bedMat);
 
     // Animated river surface
     this.waterMesh = new THREE.Mesh(
@@ -278,35 +446,38 @@ export class HydroDigGame {
 
     // Shoreline foam trim along the claim side
     const foamMat = new THREE.MeshBasicMaterial({ color: 0xdff8ff, transparent: true, opacity: 0.55 });
-    const foam = new THREE.Mesh(new THREE.PlaneGeometry(120, 0.7), foamMat);
-    foam.rotation.x = -Math.PI / 2;
-    foam.position.set(0, -0.32, -10.95);
-    this.scene.add(foam);
+    this._envFoam = new THREE.Mesh(new THREE.PlaneGeometry(120, 0.7), foamMat);
+    this._envFoam.rotation.x = -Math.PI / 2;
+    this._envFoam.position.set(0, -0.32, -10.95);
+    this.scene.add(this._envFoam);
 
     // Wooden dock deck jutting slightly toward river for easy panning & intake placement
     const dockMat = new THREE.MeshStandardMaterial({ map: this.tex.wood, roughness: 0.88 });
-    const dock = new THREE.Mesh(new THREE.BoxGeometry(6, 0.28, 3.2), dockMat);
-    dock.position.set(0, -0.05, -11.6);
-    dock.receiveShadow = true;
-    dock.castShadow = true;
-    this.scene.add(dock);
+    this._envDock = new THREE.Mesh(new THREE.BoxGeometry(6, 0.28, 3.2), dockMat);
+    this._envDock.position.set(0, -0.05, -11.6);
+    this._envDock.receiveShadow = true;
+    this._envDock.castShadow = true;
+    this.scene.add(this._envDock);
 
     // River side wooden bridge leading north
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.3, 10.5), dockMat);
-    bridge.position.set(17, 0.18, -15);
-    bridge.castShadow = true;
-    bridge.receiveShadow = true;
-    this.scene.add(bridge);
+    this._envBridge = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.3, 10.5), dockMat);
+    this._envBridge.position.set(17, 0.18, -15);
+    this._envBridge.castShadow = true;
+    this._envBridge.receiveShadow = true;
+    this.scene.add(this._envBridge);
+    this._envBridgeRails = [];
     for (const sx of [15.0, 19.0]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.9, 10.5), dockMat);
       rail.position.set(sx, 0.68, -15);
       rail.castShadow = true;
       this.scene.add(rail);
+      this._envBridgeRails.push({ mesh: rail, offsetX: sx - 17 });
     }
 
     // Surrounding stylized hills / boulders
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x767f87, roughness: 0.9 });
     const hillMat = new THREE.MeshStandardMaterial({ color: 0x4b8744, roughness: 0.95 });
+    this._hillMat = hillMat;
     for (let i = 0; i < 16; i++) {
       const ang = (i / 16) * Math.PI * 2;
       const dist = 44 + (i % 3) * 8;
@@ -338,47 +509,53 @@ export class HydroDigGame {
       this.scene.add(rock);
     }
 
-    // Deep bedrock floor under entire pit so you never see void
-    const floorBed = new THREE.Mesh(
+    // Deep bedrock floor under entire pit so you never see void even at depth 12
+    this._envFloorBed = new THREE.Mesh(
       new THREE.BoxGeometry(24, 1.5, 24),
       new THREE.MeshStandardMaterial({ map: this.tex.core, roughness: 0.9 })
     );
-    floorBed.position.set(0, -6.2, 0);
-    floorBed.receiveShadow = true;
-    this.scene.add(floorBed);
+    this._envFloorBed.position.set(0, -10.5, 0);
+    this._envFloorBed.receiveShadow = true;
+    this.scene.add(this._envFloorBed);
 
-    // Pit outer retaining walls (down to -6.5m)
+    // Pit outer retaining walls (scaled dynamically per site!)
     const wallMat = new THREE.MeshStandardMaterial({ map: this.tex.slate, roughness: 0.9 });
-    const walls = [
-      [24, 6.2, 1.2, 0, -3.1, -11.6],
-      [24, 6.2, 1.2, 0, -3.1, 11.6],
-      [1.2, 6.2, 24, -11.6, -3.1, 0],
-      [1.2, 6.2, 24, 11.6, -3.1, 0],
-    ];
-    for (const [w, h, d, x, y, z] of walls) {
+    this._applyRealPBR(wallMat, 'slate', 4, 2, 1.0);
+    this._wallMat = wallMat;
+    this._envWalls = {};
+    const makeWall = (w, h, d, x, y, z) => {
       const wm = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
       wm.position.set(x, y, z);
       wm.receiveShadow = true;
       this.scene.add(wm);
-    }
+      return wm;
+    };
+    this._envWalls.north = makeWall(24, 9.6, 1.2, 0, -4.8, -11.6);
+    this._envWalls.south = makeWall(24, 9.6, 1.2, 0, -4.8, 11.6);
+    this._envWalls.west = makeWall(1.2, 9.6, 24, -11.6, -4.8, 0);
+    this._envWalls.east = makeWall(1.2, 9.6, 24, 11.6, -4.8, 0);
 
     // Cobblestone Town Plaza
-    const plaza = new THREE.Mesh(
+    const plazaMat = new THREE.MeshStandardMaterial({ map: this.tex.cobble, roughness: 0.88 });
+    this._applyRealPBR(plazaMat, 'cobble', 4, 5, 0.9);
+    this._envPlaza = new THREE.Mesh(
       new THREE.BoxGeometry(13, 0.2, 17),
-      new THREE.MeshStandardMaterial({ map: this.tex.cobble, roughness: 0.88 })
+      plazaMat
     );
-    plaza.position.set(18.6, 0.04, -0.5);
-    plaza.receiveShadow = true;
-    this.scene.add(plaza);
+    this._envPlaza.position.set(18.6, 0.04, -0.5);
+    this._envPlaza.receiveShadow = true;
+    this.scene.add(this._envPlaza);
 
     // Subtle wooden claim boundary posts
     const postMat = this.mats.wood;
-    for (const px of [-11, 11]) {
-      for (const pz of [-11, 11]) {
+    this._envPosts = [];
+    for (const px of [-1, 1]) {
+      for (const pz of [-1, 1]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.6, 0.45), postMat);
-        post.position.set(px, 0.8, pz);
+        post.position.set(px * 11, 0.8, pz * 11);
         post.castShadow = true;
         this.scene.add(post);
+        this._envPosts.push({ mesh: post, sx: px, sz: pz });
       }
     }
   }
@@ -397,16 +574,101 @@ export class HydroDigGame {
     this._matClay = new THREE.MeshStandardMaterial({ map: this.tex.clay, roughness: 0.92 });
     this._matSlate = new THREE.MeshStandardMaterial({ map: this.tex.slate, roughness: 0.85 });
     this._matCore = new THREE.MeshStandardMaterial({ map: this.tex.core, roughness: 0.72, emissive: 0x1e1b4b, emissiveIntensity: 0.25 });
+    this._applyRealPBR(this._matGrassTop, 'grass', 1, 1, 0.85);
+    this._applyRealPBR(this._matDirt, 'dirt', 1, 1, 0.95);
+    this._applyRealPBR(this._matClay, 'clay', 1, 1, 0.95);
+    this._applyRealPBR(this._matSlate, 'slate', 1, 1, 1.0);
 
     const blockGeo = new THREE.BoxGeometry(CELL - 0.02, 7.0, CELL - 0.02);
+    this._blockGeo = blockGeo;
+    this._currentGridHalf = -1;
+    this._rebuildDigGridForSite(this.getCurrentSite());
+  }
 
-    for (let ix = -GRID_HALF; ix <= GRID_HALF; ix++) {
-      for (let iz = -GRID_HALF; iz <= GRID_HALF; iz++) {
+  // 9.7 Single source of truth for progressively BIGGER dig site bounds (11x11 -> 21x21!)
+  getPitBounds(site = null) {
+    const s = site || this.getCurrentSite();
+    const half = Math.max(5, Math.min(10, Number(s?.gridHalf) || 5));
+    const edge = half * CELL + 1; // 11, 13, 15, 17, 19, 21
+    const eastOffset = edge - 11;
+    return {
+      half,
+      edge,
+      eastOffset,
+      northShift: 11 - edge,
+      riverZ: -edge - 4,
+      intakeZ: -half * CELL,
+    };
+  }
+
+  _layoutWorldForSite(site) {
+    const b = this.getPitBounds(site);
+    const e = b.edge;
+    const span = e * 2;
+    if (this._envSouthBank) this._envSouthBank.position.set(0, -0.5, e + 30);
+    if (this._envWestBank) {
+      this._envWestBank.position.set(-e - 30, -0.5, 0);
+      this._envWestBank.scale.z = span / 22;
+    }
+    if (this._envEastBank) {
+      this._envEastBank.position.set(e + 30, -0.5, 0);
+      this._envEastBank.scale.z = span / 22;
+    }
+    if (this._envNorthBank) this._envNorthBank.position.set(0, -0.5, -e - 33);
+    if (this._envRiverBed) this._envRiverBed.position.set(0, -2.0, -e - 4);
+    if (this.waterMesh) this.waterMesh.position.set(0, -0.35, -e - 4);
+    if (this._envFoam) this._envFoam.position.set(0, -0.32, -e + 0.05);
+    if (this._envDock) this._envDock.position.set(0, -0.05, -e - 0.6);
+    if (this._envBridge) this._envBridge.position.set(17 + b.eastOffset, 0.18, -e - 4);
+    if (this._envBridgeRails) {
+      for (const r of this._envBridgeRails) {
+        r.mesh.position.set(17 + b.eastOffset + r.offsetX, 0.68, -e - 4);
+      }
+    }
+    if (this._envFloorBed) {
+      this._envFloorBed.scale.set((span + 2) / 24, 1, (span + 2) / 24);
+    }
+    if (this._envWalls?.north) {
+      const ws = (span + 2) / 24;
+      this._envWalls.north.position.set(0, -4.8, -e - 0.6);
+      this._envWalls.north.scale.x = ws;
+      this._envWalls.south.position.set(0, -4.8, e + 0.6);
+      this._envWalls.south.scale.x = ws;
+      this._envWalls.west.position.set(-e - 0.6, -4.8, 0);
+      this._envWalls.west.scale.z = ws;
+      this._envWalls.east.position.set(e + 0.6, -4.8, 0);
+      this._envWalls.east.scale.z = ws;
+    }
+    if (this._envPlaza) this._envPlaza.position.set(18.6 + b.eastOffset, 0.04, -0.5);
+    if (this._envPosts) {
+      for (const p of this._envPosts) p.mesh.position.set(p.sx * e, 0.8, p.sz * e);
+    }
+    if (this._townShopGroup) this._townShopGroup.position.set(18.5 + b.eastOffset, 0.1, -4.5);
+    if (this._townSellGroup) this._townSellGroup.position.set(17.5 + b.eastOffset, 0.1, 2.5);
+    if (this.shopPos) this.shopPos.set(18.5 + b.eastOffset, 1.0, -3.5);
+    if (this.sellPos) this.sellPos.set(17.5 + b.eastOffset, 0.8, 2.5);
+    if (this._signShop) this._signShop.position.set(18.5 + b.eastOffset, 4.3, -3.8);
+    if (this._signSell) this._signSell.position.set(17.5 + b.eastOffset, 3.4, 2.5);
+    if (this._signWash) this._signWash.position.set(0, 2.2, -e - 0.4);
+  }
+
+  _rebuildDigGridForSite(site) {
+    const b = this.getPitBounds(site);
+    this._layoutWorldForSite(site);
+    if (this._currentGridHalf === b.half && this.cells.size > 0) return;
+    this._currentGridHalf = b.half;
+
+    while (this.terrainGroup.children.length) this.terrainGroup.remove(this.terrainGroup.children[0]);
+    while (this.veinGroup.children.length) this.veinGroup.remove(this.veinGroup.children[0]);
+    this.cells.clear();
+
+    const blockGeo = this._blockGeo;
+    for (let ix = -b.half; ix <= b.half; ix++) {
+      for (let iz = -b.half; iz <= b.half; iz++) {
         const gx = ix * CELL;
         const gz = iz * CELL;
         const key = `${gx},${gz}`;
 
-        // Slight starter pit in center so it invites digging right away!
         const distCenter = Math.hypot(ix, iz);
         const startDepth = distCenter < 1.2 ? 1 : 0;
 
@@ -418,7 +680,6 @@ export class HydroDigGame {
         mesh.userData = { isTerrain: true, key, gx, gz };
         this.terrainGroup.add(mesh);
 
-        // Occasional gleaming ore vein crystal peeking out of ground
         let veinMesh = null;
         let veinTier = 0;
         if (Math.random() < 0.22) {
@@ -436,7 +697,7 @@ export class HydroDigGame {
           this.veinGroup.add(veinMesh);
         }
 
-        this.cells.set(key, { gx, gz, depth: startDepth, mesh, veinMesh, veinTier });
+        this.cells.set(key, { gx, gz, depth: startDepth, hp: 0, mesh, veinMesh, veinTier });
       }
     }
   }
@@ -470,6 +731,7 @@ export class HydroDigGame {
     shop.add(counter, backWall, awning, lantern, shopLight);
     shop.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.userData.station = 'shop'; } });
     this.scene.add(shop);
+    this._townShopGroup = shop;
     this.shopPos = new THREE.Vector3(18.5, 1.0, -3.5);
 
     // 2. Trading Post Sell Scale / Chute
@@ -491,13 +753,14 @@ export class HydroDigGame {
     sell.add(pad, goldRing, beacon, spinCoin);
     sell.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.userData.station = 'sell'; } });
     this.scene.add(sell);
+    this._townSellGroup = sell;
     this.sellCoin = spinCoin;
     this.sellPos = new THREE.Vector3(17.5, 0.8, 2.5);
 
     // Floating crisp world labels on sprites
-    this._addWorldSign('HYDRO DEPOT [E]', 18.5, 4.3, -3.8, '#38d6f5');
-    this._addWorldSign('SELL SCALE [E]', 17.5, 3.4, 2.5, '#ffe07d');
-    this._addWorldSign('WASH PAN AT RIVER', 0, 2.2, -11.4, '#7dd3fc');
+    this._signShop = this._addWorldSign('HYDRO DEPOT [E]', 18.5, 4.3, -3.8, '#38d6f5');
+    this._signSell = this._addWorldSign('SELL SCALE [E]', 17.5, 3.4, 2.5, '#ffe07d');
+    this._signWash = this._addWorldSign('WASH PAN AT RIVER', 0, 2.2, -11.4, '#7dd3fc');
   }
 
   _addWorldSign(text, x, y, z, color = '#fff') {
@@ -523,6 +786,7 @@ export class HydroDigGame {
     sprite.scale.set(4.2, 0.9, 1);
     sprite.position.set(x, y, z);
     this.scene.add(sprite);
+    return sprite;
   }
 
   _buildPlayerAvatar() {
@@ -584,6 +848,48 @@ export class HydroDigGame {
     this._ghostBadMat = new THREE.MeshBasicMaterial({ color: 0xf87171, transparent: true, opacity: 0.48, wireframe: false });
     this._particleGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
     this._particleMats = new Map();
+
+    // 9.7 3D Snap-Link Guides (cyan connectors to adjacent compatible water nodes / belts)
+    this._snapGuideGroup = new THREE.Group();
+    this._snapGuideGroup.name = 'hydro-snap-guides';
+    this._snapGuideGroup.visible = false;
+    this._snapMatWater = new THREE.MeshBasicMaterial({ color: 0x38d6f5, transparent: true, opacity: 0.85 });
+    this._snapMatBelt = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.88 });
+    this._snapBarGeo = new THREE.BoxGeometry(0.18, 0.12, 1.9);
+    this._snapNodeGeo = new THREE.OctahedronGeometry(0.22, 0);
+    this._snapBars = [];
+    for (let i = 0; i < 4; i++) {
+      const bar = new THREE.Mesh(this._snapBarGeo, this._snapMatWater);
+      const orb = new THREE.Mesh(this._snapNodeGeo, this._snapMatWater);
+      const holder = new THREE.Group();
+      holder.visible = false;
+      holder.add(bar, orb);
+      this._snapGuideGroup.add(holder);
+      this._snapBars.push({ holder, bar, orb });
+    }
+    this.scene.add(this._snapGuideGroup);
+
+    // 9.7 Directional Forward Arrow Beam on belts / drills / intakes / sorters / hoppers
+    this._dirArrowGroup = new THREE.Group();
+    const arrowMat = new THREE.MeshBasicMaterial({ color: 0x38d6f5, transparent: true, opacity: 0.9, depthWrite: false });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 1.05), arrowMat);
+    shaft.position.set(0, 1.25, 0.55);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.62, 6), arrowMat);
+    tip.rotation.x = Math.PI / 2;
+    tip.position.set(0, 1.25, 1.28);
+    this._dirArrowGroup.add(shaft, tip);
+    this._dirArrowGroup.visible = false;
+    this._dirArrowMat = arrowMat;
+    this.ghostGroup.add(this._dirArrowGroup);
+
+    // 9.7 Pooled ambient factory particle list (separate from burst particles for tight FPS cap)
+    this._ambParticles = [];
+    this._ambPoolGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+    this._ambPoolMats = {
+      ember: new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.9 }),
+      mist: new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.55 }),
+      spark: new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 }),
+    };
   }
 
   _updateGhostMesh(machineType) {
@@ -602,6 +908,9 @@ export class HydroDigGame {
       if (o.isLight) o.intensity = 0;
     });
     this.ghostGroup.add(group);
+    if (this._dirArrowGroup) {
+      this.ghostGroup.add(this._dirArrowGroup);
+    }
   }
 
   _placeStarterSetup() {
@@ -662,35 +971,414 @@ export class HydroDigGame {
 
   cycleTimeOfDay() {
     this.timeOfDay = (this.timeOfDay + 1) % 3;
+    const site = this.getCurrentSite();
     if (this.timeOfDay === 0) {
-      this.scene.background.setHex(0x88c9f0);
-      this.scene.fog.color.setHex(0x9bd2f2);
+      this.scene.background = new THREE.Color(site.palette.skyBg);
+      this.scene.fog.color.setHex(site.palette.fogColor);
+      this.scene.fog.density = site.palette.fogDensity || 0.0095;
       this.sunLight.color.setHex(0xfff4d6);
       this.sunLight.intensity = 1.85;
       this.hemiLight.intensity = 0.92;
       this.sunLight.position.set(28, 42, 22);
       this.sunMesh.visible = true;
-      this.ui.toast('Sunny Morning');
+      if (this.skyMat) {
+        this.skyMat.uniforms.uZenith.value.setHex(site.id === 'aether_caldera' ? 0x1e1040 : site.id === 'volcanic_basalt' ? 0x451a14 : 0x2868e8);
+        this.skyMat.uniforms.uHorizon.value.setHex(site.palette.fogColor);
+        this.skyMat.uniforms.uSunCol.value.setHex(0xfff4d6);
+        this.skyMat.uniforms.uSunDir.value.set(28, 42, 22).normalize();
+        this.skyMat.uniforms.uNight.value = site.id === 'aether_caldera' ? 0.65 : 0;
+      }
+      if (site.useHdrDay && this._hdrBgTex && this._hdrEnvRT) {
+        this.scene.background = this._hdrBgTex;
+        this.scene.environment = this._hdrEnvRT.texture;
+        if (this.skyDome) this.skyDome.visible = false;
+      } else {
+        if (this.skyDome) this.skyDome.visible = true;
+        this._rebuildEnvMap();
+      }
+      if (this.bloomPass) this.bloomPass.strength = 0.24;
+      this.ui.toast(site.useHdrDay ? 'Sunny Morning (Real 1K HDRI)' : `${site.name} Daylight`);
     } else if (this.timeOfDay === 1) {
-      this.scene.background.setHex(0xf4a261);
+      if (this.skyDome) this.skyDome.visible = true;
+      this.scene.background = new THREE.Color(0xf4a261);
       this.scene.fog.color.setHex(0xe89958);
       this.sunLight.color.setHex(0xffbe76);
       this.sunLight.intensity = 1.5;
       this.hemiLight.intensity = 0.68;
       this.sunLight.position.set(-42, 16, 20);
       this.sunMesh.visible = true;
-      this.ui.toast('Golden Hour');
+      if (this.skyMat) {
+        this.skyMat.uniforms.uZenith.value.setHex(0x2e3b6b);
+        this.skyMat.uniforms.uHorizon.value.setHex(0xf2a16b);
+        this.skyMat.uniforms.uSunCol.value.setHex(0xffd2a0);
+        this.skyMat.uniforms.uSunDir.value.set(-42, 16, 20).normalize();
+        this.skyMat.uniforms.uNight.value = 0;
+      }
+      this._rebuildEnvMap();
+      if (this.bloomPass) this.bloomPass.strength = 0.34;
+      this.ui.toast('Golden Hour (PBR Sky)');
     } else {
-      this.scene.background.setHex(0x0f1a2e);
+      this.scene.background = new THREE.Color(0x0f1a2e);
       this.scene.fog.color.setHex(0x132238);
       this.sunLight.color.setHex(0x93c5fd);
       this.sunLight.intensity = 0.45;
       this.hemiLight.intensity = 0.34;
       this.sunLight.position.set(-22, 34, -20);
       this.sunMesh.visible = false;
-      this.ui.toast('Cozy Mining Night — lamps glow!');
+      if (this.skyMat) {
+        this.skyMat.uniforms.uZenith.value.setHex(0x060b19);
+        this.skyMat.uniforms.uHorizon.value.setHex(0x1b2d4d);
+        this.skyMat.uniforms.uSunCol.value.setHex(0x93c5fd);
+        this.skyMat.uniforms.uNight.value = 1;
+      }
+      if (this.skyDome) this.skyDome.visible = true;
+      this._rebuildEnvMap();
+      if (this.bloomPass) this.bloomPass.strength = 0.48;
+      this.ui.toast('Cozy Mining Night — HDR lamps & stars!');
     }
     this._updatePlayerLight();
+  }
+
+  // ==================== DIG SITES SYSTEM (6 BIOMES) ====================
+  getCurrentSite() {
+    return getDigSite(this.state?.currentSite || 'riverbank');
+  }
+
+  _saveCurrentSiteToMap() {
+    const id = this.state.currentSite || 'riverbank';
+    const depths = {};
+    for (const [k, c] of this.cells.entries()) {
+      if (c.depth > 0) depths[k] = c.depth;
+    }
+    const machines = [];
+    for (const m of this.machines.values()) {
+      machines.push({ type: m.type, gx: m.gx, gz: m.gz, rot: m.rot });
+    }
+    if (!this.state.sites) this.state.sites = {};
+    this.state.sites[id] = { cellDepths: depths, placedMachines: machines };
+    this.state.cellDepths = depths;
+    this.state.placedMachines = machines;
+  }
+
+  _loadSiteFromMap(siteId) {
+    // Clear existing loose items & machines
+    for (const it of this.items) this.itemGroup.remove(it.mesh);
+    this.items = [];
+    for (const m of this.machines.values()) this.machineGroup.remove(m.group);
+    this.machines.clear();
+
+    const targetSite = getDigSite(siteId);
+    this._rebuildDigGridForSite(targetSite);
+
+    const saved = this.state.sites?.[siteId];
+    const depths = saved?.cellDepths || {};
+    const machines = Array.isArray(saved?.placedMachines) ? saved.placedMachines : [];
+
+    for (const [k, c] of this.cells.entries()) {
+      const d = depths[k] || 0;
+      c.depth = d;
+      c.hp = 0;
+      c.mesh.position.y = -d * 0.75 - 3.5;
+      c.mesh.material = this._layerMat(d);
+      if (c.veinMesh) c.veinMesh.position.y = -d * 0.75 + 0.05;
+    }
+
+    for (const pm of machines) {
+      if (pm && typeof pm.type === 'string') {
+        this._spawnMachine(pm.type, pm.gx, pm.gz, pm.rot || 0, true);
+      }
+    }
+    this._rebuildPipeMaterials();
+    this._recomputeWaterNetwork();
+    if (this.mp) this.mp.applySiteState(siteId);
+  }
+
+  _applySiteAtmosphere(site, silent = false) {
+    const p = site.palette;
+    if (this._matGrassTop) this._matGrassTop.color.setHex(p.grassTint);
+    if (this._matDirt) this._matDirt.color.setHex(p.dirtTint);
+    if (this._matClay) this._matClay.color.setHex(p.clayTint);
+    if (this._matSlate) this._matSlate.color.setHex(p.slateTint);
+    if (this._matCore) {
+      this._matCore.color.setHex(p.coreTint);
+      this._matCore.emissive.setHex(site.id === 'volcanic_basalt' ? 0x9a3412 : site.id === 'aether_caldera' ? 0x581c87 : 0x1e1b4b);
+      this._matCore.emissiveIntensity = site.id === 'volcanic_basalt' || site.id === 'aether_caldera' ? 0.55 : 0.25;
+    }
+    if (this._wallMat) this._wallMat.color.setHex(p.wallTint);
+    if (this._envGroundMat) this._envGroundMat.color.setHex(p.groundTint);
+    if (this._hillMat) this._hillMat.color.setHex(p.hillColor);
+    if (this.waterMesh?.material) {
+      this.waterMesh.material.color.setHex(p.waterColor);
+      this.waterMesh.material.emissive.setHex(site.id === 'volcanic_basalt' ? 0xea580c : site.id === 'aether_caldera' ? 0x86198f : 0x000000);
+      this.waterMesh.material.emissiveIntensity = site.id === 'volcanic_basalt' || site.id === 'aether_caldera' ? 0.45 : 0;
+    }
+    if (this.scene.fog) {
+      this.scene.fog.color.setHex(p.fogColor);
+      this.scene.fog.density = p.fogDensity || 0.0095;
+    }
+    if (this.timeOfDay === 0) {
+      if (site.useHdrDay && this._hdrBgTex && this._hdrEnvRT) {
+        this.scene.background = this._hdrBgTex;
+        this.scene.environment = this._hdrEnvRT.texture;
+        if (this.skyDome) this.skyDome.visible = false;
+      } else {
+        this.scene.background = new THREE.Color(p.skyBg);
+        if (this.skyMat) {
+          this.skyMat.uniforms.uZenith.value.setHex(site.id === 'aether_caldera' ? 0x1e1040 : site.id === 'volcanic_basalt' ? 0x451a14 : site.id === 'sunset_clay' ? 0xb45309 : 0x2868e8);
+          this.skyMat.uniforms.uHorizon.value.setHex(p.fogColor);
+          this.skyMat.uniforms.uNight.value = site.id === 'aether_caldera' ? 0.65 : 0;
+        }
+        if (this.skyDome) this.skyDome.visible = true;
+        this._rebuildEnvMap();
+      }
+    }
+    this._buildBiomeProps(site);
+    if (this._siteSignSprite) {
+      this.scene.remove(this._siteSignSprite);
+    }
+    this._siteSignSprite = this._addWorldSign(`${site.name.toUpperCase()} · ${site.mult}× (${site.gridLabel || '11×11'})`, -this.getPitBounds(site).edge + 0.5, 4.2, -this.getPitBounds(site).edge + 0.2, site.signColor);
+    this.sound?.setBiome?.(site.id);
+    if (!silent) {
+      this.ui.toast(`${site.icon} Arrived at ${site.name} (${site.mult}× payout!)`, 'aqua');
+    }
+  }
+
+  _buildBiomeProps(site) {
+    if (!this._biomePropsGroup) return;
+    while (this._biomePropsGroup.children.length) {
+      this._biomePropsGroup.remove(this._biomePropsGroup.children[0]);
+    }
+    const kind = site.palette.landmark;
+    const g = this._biomePropsGroup;
+    const ringPts = [[-16, -2], [-18, 12], [-8, 18], [6, 19], [16, 15], [-20, -14], [10, -24]];
+
+    if (kind === 'mesas') {
+      const m = new THREE.MeshStandardMaterial({ color: 0xc26a3d, roughness: 0.92 });
+      for (const [x, z] of ringPts) {
+        const mesa = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.8, 7.5 + (Math.abs(x) % 4), 7), m);
+        mesa.position.set(x, 3.2, z);
+        g.add(mesa);
+      }
+    } else if (kind === 'crystals') {
+      const m = new THREE.MeshStandardMaterial({ color: 0x34d399, emissive: 0x059669, emissiveIntensity: 0.75, roughness: 0.12 });
+      for (const [x, z] of ringPts) {
+        const spire = new THREE.Mesh(new THREE.OctahedronGeometry(1.6, 0), m);
+        spire.position.set(x, 2.4, z);
+        spire.scale.y = 2.6;
+        g.add(spire);
+      }
+    } else if (kind === 'volcano') {
+      const rock = new THREE.MeshStandardMaterial({ color: 0x2a1c1a, roughness: 0.9 });
+      const lava = new THREE.MeshStandardMaterial({ color: 0xff6a00, emissive: 0xea580c, emissiveIntensity: 1.5 });
+      for (const [x, z] of ringPts) {
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(4.2, 8.5, 8), rock);
+        cone.position.set(x, 4.0, z);
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.3, 0.6, 8), lava);
+        cap.position.set(x, 8.0, z);
+        g.add(cone, cap);
+      }
+    } else if (kind === 'glacier') {
+      const ice = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x0ea5e9, emissiveIntensity: 0.25, roughness: 0.1, transparent: true, opacity: 0.86 });
+      for (const [x, z] of ringPts) {
+        const berg = new THREE.Mesh(new THREE.ConeGeometry(3.2, 8.0, 6), ice);
+        berg.position.set(x, 3.6, z);
+        g.add(berg);
+      }
+    } else if (kind === 'aether') {
+      const obs = new THREE.MeshStandardMaterial({ color: 0x2e1065, roughness: 0.2, metalness: 0.6 });
+      const glow = new THREE.MeshStandardMaterial({ color: 0xe879f9, emissive: 0xc026d3, emissiveIntensity: 1.3 });
+      for (const [x, z] of ringPts) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.5, 7.5, 1.5), obs);
+        pillar.position.set(x, 4.2, z);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, 0.14, 8, 20), glow);
+        ring.position.set(x, 8.5, z);
+        ring.rotation.x = Math.PI / 3;
+        g.add(pillar, ring);
+      }
+    }
+  }
+
+  unlockOrTravelSite(siteId) {
+    this.sound.unlock();
+    const site = getDigSite(siteId);
+    if (!site) return;
+    if (!Array.isArray(this.state.unlockedSites)) this.state.unlockedSites = ['riverbank'];
+
+    if (!this.state.unlockedSites.includes(site.id)) {
+      if (this.state.cash < site.price) {
+        this._logEconomy('denied', { item: `Site: ${site.name}`, cost: site.price, shortfall: site.price - this.state.cash });
+        this.sound.playError();
+        this.ui.toast(`Need ${formatMoney(site.price)} to unlock ${site.name}!`, 'error');
+        return;
+      }
+      this.state.cash -= site.price;
+      this.state.unlockedSites.push(site.id);
+      this.mp?.notifyCashDelta(-site.price, `site:${site.name}`);
+      this._logEconomy('buy', { item: `Site: ${site.name}`, cost: site.price, category: 'site' });
+      this._trackMetric('sitesUnlocked', this.state.unlockedSites.length, true);
+      this.sound.playBuy();
+      this.ui.toast(`Unlocked ${site.icon} ${site.name}!`, 'gold');
+    }
+
+    if (this.state.currentSite !== site.id) {
+      this._saveCurrentSiteToMap();
+      this.state.currentSite = site.id;
+      this._loadSiteFromMap(site.id);
+      this._applySiteAtmosphere(site, false);
+      this.player.x = 0;
+      const b = this.getPitBounds(site);
+      this.player.z = -b.edge + 4.5;
+      this.player.y = this.getTerrainY(0, this.player.z);
+      this.player.vy = 0;
+      if (this.vehicleMesh) {
+        this.vehiclePos.set(b.edge + 3.0, this.getTerrainY(b.edge + 3.0, -4.5), -4.5);
+        this.vehicleMesh.position.copy(this.vehiclePos);
+      }
+      this.sound.playTravel();
+      this._spawnParticles(new THREE.Vector3(0, 1.5, 0), site.palette.waterColor, 20, 5.5);
+      this.mp?.onSiteChanged(site.id);
+    }
+
+    this.saveGame();
+    this.ui.syncAll(this);
+    if (this.ui.renderSites) this.ui.renderSites();
+  }
+
+  // ==================== ECONOMY TELEMETRY & LIVE TUNER (PR #44 + SPEND LOGGING) ====================
+  _initEconomyLogger() {
+    this._econ = {
+      startedAt: Date.now(),
+      sessionEarned: 0,
+      sessionSpent: 0,
+      deniedCount: 0,
+      lastDeniedAt: 0,
+      lastPostAt: 0,
+      autoTuned: false,
+      events: [],
+      panelOpen: false,
+    };
+    if (document.getElementById('econ-toggle-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'econ-toggle-btn';
+    btn.type = 'button';
+    btn.textContent = 'ECON · F4';
+    btn.style.cssText = 'position:fixed;top:10px;left:108px;z-index:9999;padding:6px 10px;border-radius:8px;background:rgba(12,18,30,0.82);border:1px solid rgba(250,204,21,0.45);color:#fde047;font:800 11px/1 system-ui,sans-serif;letter-spacing:0.08em;cursor:pointer;backdrop-filter:blur(8px);';
+    document.body.appendChild(btn);
+
+    const panel = document.createElement('div');
+    panel.id = 'econ-log-panel';
+    panel.style.cssText = 'position:fixed;top:44px;left:10px;z-index:9999;width:296px;max-height:58vh;overflow:auto;display:none;padding:12px;border-radius:12px;background:rgba(8,13,26,0.92);border:1px solid rgba(250,204,21,0.4);color:#e2e8f0;font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 16px 40px rgba(0,0,0,0.55);backdrop-filter:blur(12px);';
+    panel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <b style="color:#fde047;letter-spacing:0.08em;">ECONOMY MONITOR</b>
+        <span id="econ-mult-badge" style="color:#38bdf8;font-weight:800;">1.00×</span>
+      </div>
+      <div id="econ-summary" style="white-space:pre-line;margin-bottom:8px;color:#cbd5e1;"></div>
+      <div style="font-size:10px;color:#94a3b8;margin-bottom:4px;">LIVE REWARD MULTIPLIER (on the fly):</div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:8px;">
+        <button data-econ-mult="1" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 10px monospace;cursor:pointer;">1.0×</button>
+        <button data-econ-mult="1.25" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 10px monospace;cursor:pointer;">1.25×</button>
+        <button data-econ-mult="1.5" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 10px monospace;cursor:pointer;">1.5×</button>
+        <button data-econ-mult="2" style="padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font:700 10px monospace;cursor:pointer;">2.0×</button>
+      </div>
+      <div id="econ-alert" style="font-size:10px;color:#fbbf24;margin-bottom:6px;"></div>
+      <div id="econ-feed" style="border-top:1px solid rgba(255,255,255,0.12);padding-top:6px;font-size:10px;white-space:pre-wrap;color:#94a3b8;"></div>
+    `;
+    document.body.appendChild(panel);
+
+    const toggle = () => {
+      this._econ.panelOpen = !this._econ.panelOpen;
+      panel.style.display = this._econ.panelOpen ? 'block' : 'none';
+      if (this._econ.panelOpen) this._updateEconomyPanel();
+    };
+    btn.addEventListener('click', toggle);
+    window.addEventListener('keydown', (ev) => {
+      if (ev.code === 'F4') { ev.preventDefault(); toggle(); }
+    });
+    panel.querySelectorAll('[data-econ-mult]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const prev = this._econRewardMult;
+        this._econRewardMult = Number(b.dataset.econMult) || 1;
+        this._logEconomy('adjust', { source: 'manual_slider', prevMult: prev, nextMult: this._econRewardMult });
+        this._updateEconomyPanel();
+      });
+    });
+  }
+
+  _logEconomy(kind, detail = {}) {
+    if (!this._econ) return;
+    const now = Date.now();
+    const bal = Math.round(this.state?.cash || 0);
+    const mins = Math.max(0.1, (now - this._econ.startedAt) / 60000);
+    if (kind === 'earn') this._econ.sessionEarned += Number(detail.amount || 0);
+    if (kind === 'buy') this._econ.sessionSpent += Number(detail.cost || 0);
+    if (kind === 'denied') { this._econ.deniedCount += 1; this._econ.lastDeniedAt = now; }
+    const rate = Math.round(this._econ.sessionEarned / mins);
+
+    let line = `${new Date().toISOString().slice(11, 19)} [${kind.toUpperCase()}] `;
+    if (kind === 'earn') line += `+${formatMoney(detail.amount || 0)} (${detail.source || 'sale'}) bal=${formatMoney(bal)}`;
+    else if (kind === 'buy') line += `-${formatMoney(detail.cost || 0)} ${detail.item || ''} bal=${formatMoney(bal)}`;
+    else if (kind === 'denied') line += `NEED ${formatMoney(detail.cost || 0)} ${detail.item || ''} (short ${formatMoney(detail.shortfall || 0)})`;
+    else if (kind === 'adjust') line += `Reward mult ${detail.prevMult}× -> ${detail.nextMult}× (${detail.source || 'auto'})`;
+    else line += JSON.stringify(detail);
+
+    this._econ.events.unshift(line);
+    if (this._econ.events.length > 12) this._econ.events.pop();
+
+    if (kind === 'denied' && !this._econ.autoTuned && this._econ.deniedCount >= 3 && rate < 120 && this._econRewardMult < 1.25) {
+      const prev = this._econRewardMult;
+      this._econRewardMult = 1.25;
+      this._econ.autoTuned = true;
+      this.ui?.toast?.('Economy tuned: 1.25× rewards active!', 'gold');
+      this._logEconomy('adjust', { source: 'auto_grind_relief', prevMult: prev, nextMult: 1.25 });
+    }
+
+    console.info('[ECON][hydro-dig]', line);
+    this._updateEconomyPanel();
+
+    // Always ship real earn/buy/denied events to /api/economy (never drop spends!)
+    const isCritical = kind === 'buy' || kind === 'earn' || kind === 'denied' || kind === 'adjust';
+    if (kind !== 'tick' && (isCritical || now - this._econ.lastPostAt > 600)) {
+      this._econ.lastPostAt = now;
+      fetch('/api/economy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          game: 'hydro-dig',
+          kind,
+          cash: bal,
+          earnRatePerMin: rate,
+          rewardMult: this._econRewardMult,
+          totalEarned: Math.round(this.state?.totalEarned || 0),
+          sessionEarned: Math.round(this._econ.sessionEarned),
+          sessionSpent: Math.round(this._econ.sessionSpent),
+          deniedCount: this._econ.deniedCount,
+          detail,
+        }),
+      }).catch(() => {});
+    }
+  }
+
+  _updateEconomyPanel() {
+    if (!this._econ?.panelOpen) return;
+    const sum = document.getElementById('econ-summary');
+    const feed = document.getElementById('econ-feed');
+    const badge = document.getElementById('econ-mult-badge');
+    const alert = document.getElementById('econ-alert');
+    if (!sum) return;
+    const mins = Math.max(0.1, (Date.now() - this._econ.startedAt) / 60000);
+    const rate = Math.round(this._econ.sessionEarned / mins);
+    const bal = Math.round(this.state?.cash || 0);
+    sum.textContent = `Cash:   ${formatMoney(bal)}   Rate: ${formatMoney(rate)}/min\nEarned: ${formatMoney(this._econ.sessionEarned)}   Spent: ${formatMoney(this._econ.sessionSpent)}\nDenied: ${this._econ.deniedCount} buys`;
+    if (badge) badge.textContent = `${this._econRewardMult.toFixed(2)}×`;
+    if (alert) {
+      alert.textContent =
+        this._econ.deniedCount >= 2 && rate < 120 ? '⚠ Grind alert: low $/min vs shop prices' :
+        rate > 2500 ? '⚡ High income — economy booming' :
+        '✓ Balance looks healthy';
+    }
+    if (feed) feed.textContent = this._econ.events.join('\n') || 'Waiting for earn/buy events...';
   }
 
   toggleMagnet() {
@@ -718,12 +1406,16 @@ export class HydroDigGame {
       const cur = this.state.ownedTools[item.toolGroup] || 1;
       if (cur >= item.toolLevel) return;
       if (this.state.cash < item.price) {
+        this._logEconomy('denied', { item: item.name, cost: item.price, shortfall: item.price - this.state.cash });
         this.sound.playError();
         this.ui.toast(`Need ${formatMoney(item.price)}`, 'error');
         return;
       }
-      this.state.cash -= item.price;
+      this.state.cash = Math.round((this.state.cash - item.price) * 100) / 100;
       this.state.ownedTools[item.toolGroup] = item.toolLevel;
+      this.mp?.notifyCashDelta(-item.price, `buy:${item.name}`);
+      this._logEconomy('buy', { item: item.name, cost: item.price, category: 'tool' });
+      this._trackMetric('upgradesBought', 1);
       if (item.toolGroup === 'magnet') this.magnetEnabled = true;
       if (item.toolGroup === 'bucket') this.bucketWater = 100;
       this.sound.playBuy();
@@ -732,12 +1424,16 @@ export class HydroDigGame {
       this._refreshViewTool();
     } else if (item.placeable) {
       if (this.state.cash < item.price) {
+        this._logEconomy('denied', { item: item.name, cost: item.price, shortfall: item.price - this.state.cash });
         this.sound.playError();
         this.ui.toast(`Need ${formatMoney(item.price)}`, 'error');
         return;
       }
-      this.state.cash -= item.price;
+      this.state.cash = Math.round((this.state.cash - item.price) * 100) / 100;
       this.state.machineInventory[item.machineType] = (this.state.machineInventory[item.machineType] || 0) + 1;
+      this.mp?.notifyCashDelta(-item.price, `buy:${item.name}`);
+      this.mp?.notifyMachineInvDelta(item.machineType, 1);
+      this._logEconomy('buy', { item: item.name, cost: item.price, category: 'machine' });
       this.sound.playBuy();
       this.ui.toast(`Bought ${item.name}! Added to Hotbar`, 'aqua');
       this._syncHotbarAndTools();
@@ -748,20 +1444,31 @@ export class HydroDigGame {
         this._refreshViewTool();
       }
     } else {
-      // Upgrade, Expansion, or Decor
+      // Upgrade, Expansion, Vehicle, or Decor
+      if (item.requiresSite && !(this.state.unlockedSites || ['riverbank']).includes(item.requiresSite)) {
+        const reqSite = getDigSite(item.requiresSite);
+        this.sound.playError();
+        this.ui.toast(`🔒 Unlock ${reqSite.name} first!`, 'error');
+        return;
+      }
       const cur = this.state.upgrades[item.id] || 0;
       if (cur >= item.maxLevel) return;
       const price = getItemPrice(item, cur);
       if (this.state.cash < price) {
+        this._logEconomy('denied', { item: `${item.name} Lv${cur + 1}`, cost: price, shortfall: price - this.state.cash });
         this.sound.playError();
         this.ui.toast(`Need ${formatMoney(price)}`, 'error');
         return;
       }
-      this.state.cash -= price;
+      this.state.cash = Math.round((this.state.cash - price) * 100) / 100;
       this.state.upgrades[item.id] = cur + 1;
+      this.mp?.notifyCashDelta(-price, `buy:${item.name}`);
+      this._logEconomy('buy', { item: `${item.name} Lv${cur + 1}`, cost: price, category: 'upgrade' });
+      this._trackMetric('upgradesBought', 1);
       this.sound.playBuy();
-      this.ui.toast(`Upgraded ${item.name} (Lv ${cur + 1})!`, 'gold');
+      this.ui.toast(item.vehicleId ? `Unlocked ${item.name}! Press F to Drive!` : `Upgraded ${item.name} (Lv ${cur + 1})!`, 'gold');
       this._applyWorldUpgradeVisuals(item.id);
+      if (item.vehicleId) this._syncVehicleButton();
       this._recomputeWaterNetwork();
       if (item.id === 'upg_pipe_copper') {
         this._rebuildPipeMaterials();
@@ -887,6 +1594,52 @@ export class HydroDigGame {
         this.helperDrones.push({ mesh: d, angle: this.helperDrones.length * 2.1 });
       }
     }
+
+    if (id === 'world_skyport' && !this.decorGroups.skyport) {
+      const g = new THREE.Group();
+      const hull = new THREE.Mesh(new THREE.CapsuleGeometry(1.4, 3.8, 8, 14), this.mats.brass);
+      hull.rotation.z = Math.PI / 2;
+      const balloon = new THREE.Mesh(new THREE.SphereGeometry(2.6, 14, 12), this.mats.cloutium);
+      balloon.scale.set(1.8, 0.78, 0.85);
+      balloon.position.y = 3.2;
+      g.add(hull, balloon);
+      g.position.set(0, 14, 0);
+      this.scene.add(g);
+      this.decorGroups.skyport = g;
+    }
+
+    if (id === 'decor_obelisk' && !this.decorGroups.obelisk) {
+      const g = new THREE.Group();
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.0, 7.2, 4), this.mats.darkIron);
+      col.position.set(-14.2, 3.6, 6.5);
+      const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), this.mats.aether);
+      tip.position.set(-14.2, 8.0, 6.5);
+      g.add(col, tip);
+      this.scene.add(g);
+      this.decorGroups.obelisk = g;
+    }
+
+    if (id === 'decor_aurora' && !this.decorGroups.aurora) {
+      const g = new THREE.Group();
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.55, 1.2, 34, 12),
+        new THREE.MeshBasicMaterial({ color: 0x38d6f5, transparent: true, opacity: 0.28 })
+      );
+      beam.position.set(14.5, 17, 13.5);
+      g.add(beam);
+      this.scene.add(g);
+      this.decorGroups.aurora = g;
+    }
+
+    if (id === 'decor_omega' && !this.decorGroups.omega) {
+      const g = new THREE.Group();
+      const crown = new THREE.Mesh(new THREE.TorusKnotGeometry(1.4, 0.28, 72, 12), this.mats.cosmic);
+      crown.position.set(0, 8.8, 0);
+      g.add(crown);
+      this.decorGroups.omega = g;
+      this.decorGroups.omegaCrown = crown;
+      this.scene.add(g);
+    }
   }
 
   _rebuildPipeMaterials() {
@@ -917,10 +1670,20 @@ export class HydroDigGame {
   // ==================== MULTIPLIERS & FORMULAS ====================
   getSellMultiplier() {
     const mkt = this.state.upgrades.upg_market || 0;
-    let mult = 1 + mkt * 0.14;
+    const siteComp = this.state.upgrades.upg_site_yield || 0;
+    const siteMult = this.getCurrentSite().mult || 1;
+    let terminals = 0;
+    for (const m of this.machines.values()) {
+      if (m.type === 'auto_contract') terminals++;
+    }
+    const termBoost = 1 + Math.min(5, terminals) * 0.35;
+    let mult = (1 + mkt * 0.14) * (1 + siteComp * 0.18) * siteMult * termBoost;
     if (this.state.upgrades.world_foundry) mult *= 1.25;
+    if (this.state.upgrades.world_skyport) mult *= 1.35;
     if (this.state.upgrades.decor_statue) mult *= 1.15;
     if (this.state.upgrades.decor_core) mult *= 2.0;
+    if (this.state.upgrades.decor_omega) mult *= 3.0;
+    if (this.mp?.isFrenzyActive?.()) mult *= 2.0;
     return mult;
   }
 
@@ -932,21 +1695,30 @@ export class HydroDigGame {
     let mult = 1 + (this.state.upgrades.upg_luck || 0) * 0.18;
     if ((this.state.ownedTools.scanner || 0) >= 2) mult *= 1.15;
     if (this.state.upgrades.exp_terrace) mult *= 1.25;
+    if (this.state.upgrades.decor_obelisk) mult *= 1.4;
+    if (this.mp?.isFrenzyActive?.()) mult *= 2.0;
     return mult;
   }
 
   getSpeedMultiplier() {
     let mult = 1 + (this.state.upgrades.upg_drill_speed || 0) * 0.15;
     if (this.state.upgrades.decor_core) mult *= 2.0;
-    if ((this.state.ownedTools.wrench || 0) >= 2) mult *= 1.15;
+    if (this.state.upgrades.decor_aurora) mult *= 1.5;
+    if (this.state.upgrades.decor_omega) mult *= 2.0;
+    const wrenchLvl = this.state.ownedTools.wrench || 0;
+    if (wrenchLvl >= 3) mult *= 1.35;
+    else if (wrenchLvl >= 2) mult *= 1.15;
     return mult;
   }
 
   getMaxDigDepth() {
-    let max = 3;
-    if (this.state.upgrades.exp_tier2) max = 5;
-    if (this.state.upgrades.exp_tier3) max = 6;
-    return max;
+    const site = this.getCurrentSite();
+    let max = site.baseMaxDepth || 4;
+    if (this.state.upgrades.exp_tier2) max += 2;
+    if (this.state.upgrades.exp_tier3) max += 2;
+    if (this.state.upgrades.exp_tier4) max += 2;
+    if (this.state.upgrades.exp_tier5) max += 3;
+    return Math.min(12, max);
   }
 
   getItemValue(resId, extraMult = 1) {
@@ -955,6 +1727,12 @@ export class HydroDigGame {
     let val = def.value * this.getSellMultiplier() * extraMult;
     if (def.kind === 'bar' || def.kind === 'cutgem') {
       val *= this.getForgeMultiplier();
+    }
+    if (def.kind === 'bar') {
+      val *= 1 + (this.state.upgrades.upg_smelt_speed || 0) * 0.2;
+    }
+    if (def.kind === 'gem' || def.kind === 'cutgem') {
+      val *= 1 + (this.state.upgrades.upg_gem_purity || 0) * 0.22;
     }
     return Math.round(val);
   }
@@ -978,8 +1756,54 @@ export class HydroDigGame {
 
   _rollResource(depth, luckBonus = 1) {
     const luck = Math.max(0.5, this.getLuckMultiplier() * luckBonus);
+    const siteId = this.state?.currentSite || 'riverbank';
     let table;
-    if (depth >= 5) {
+    if (siteId === 'aether_caldera') {
+      table = [
+        ['solarite', (depth >= 7 ? 16 : 7) * luck],
+        ['void_shard', (depth >= 5 ? 20 : 10) * luck],
+        ['rainbow', 18 * luck],
+        ['cryon', 16],
+        ['cloutium', 14],
+        ['diamond', 14],
+      ];
+    } else if (siteId === 'frost_glacier') {
+      table = [
+        ['cryon', (depth >= 5 ? 20 : 11) * luck],
+        ['rainbow', 10 * luck],
+        ['diamond', 20 * luck],
+        ['cloutium', 16],
+        ['amethyst', 14],
+        ['sapphire', 14],
+      ];
+    } else if (siteId === 'volcanic_basalt') {
+      table = [
+        ['magma_core', (depth >= 4 ? 22 : 12) * luck],
+        ['cloutium', 14 * luck],
+        ['diamond', 14 * luck],
+        ['sunstone', 16],
+        ['ruby', 16],
+        ['gold', 14],
+      ];
+    } else if (siteId === 'emerald_canyon') {
+      table = [
+        ['sunstone', 12 * luck],
+        ['diamond', 12 * luck],
+        ['emerald', 24 * luck],
+        ['amethyst', 18],
+        ['sapphire', 14],
+        ['gold', 16],
+      ];
+    } else if (siteId === 'sunset_clay') {
+      table = [
+        ['sunstone', (depth >= 3 ? 12 : 5) * luck],
+        ['ruby', 18 * luck],
+        ['sapphire', 16 * luck],
+        ['emerald', 10 * luck],
+        ['gold', 24],
+        ['copper', 16],
+      ];
+    } else if (depth >= 5) {
       table = [
         ['rainbow', 8 * luck],
         ['cloutium', 14 * luck],
@@ -1029,10 +1853,20 @@ export class HydroDigGame {
 
   // ==================== CONTRACT TRACKING ====================
   _trackMetric(key, amount = 1, setMax = false) {
+    const prev = this.state.stats[key] || 0;
     if (setMax) {
-      this.state.stats[key] = Math.max(this.state.stats[key] || 0, amount);
+      this.state.stats[key] = Math.max(prev, amount);
     } else {
-      this.state.stats[key] = (this.state.stats[key] || 0) + amount;
+      this.state.stats[key] = prev + amount;
+    }
+    const next = this.state.stats[key];
+    const delta = setMax ? Math.max(0, Math.round(next - prev)) : Math.round(amount);
+    if (delta > 0 && this.mp?.notifyGoalDelta) {
+      if (key === 'dirtDug') this.mp.notifyGoalDelta('dug', delta);
+      else if (key === 'machinesPlaced') this.mp.notifyGoalDelta('machines', delta);
+      else if (key === 'itemsWashed') this.mp.notifyGoalDelta('washed', delta);
+      else if (key === 'gemsFound') this.mp.notifyGoalDelta('gems', delta);
+      else if (key === 'totalEarned') this.mp.notifyGoalDelta('earned', delta);
     }
     this._checkContract();
   }
@@ -1043,12 +1877,16 @@ export class HydroDigGame {
     const c = CONTRACTS[idx];
     const val = this.state.stats[c.metric] || 0;
     if (val >= c.target) {
-      this.state.cash += c.reward;
-      this.state.totalEarned += c.reward;
+      const cMult = (1 + (this.state.upgrades.upg_contract_mult || 0) * 0.25) * (this._econRewardMult || 1);
+      const payout = Math.round(c.reward * cMult);
+      this.state.cash += payout;
+      this.state.totalEarned += payout;
       this.state.stats.totalEarned = this.state.totalEarned;
       this.state.contractIndex += 1;
+      this.mp?.notifyCashDelta(payout, 'contract');
+      this._logEconomy('earn', { amount: payout, source: `contract:${c.title}` });
       this.sound.playSell();
-      this.ui.toast(`Contract Complete: ${c.title}! +${formatMoney(c.reward)}`, 'gold');
+      this.ui.toast(`Contract Complete: ${c.title}! +${formatMoney(payout)}`, 'gold');
     }
   }
 
@@ -1077,10 +1915,12 @@ export class HydroDigGame {
     this.sound.unlock();
     let total = 0;
     let soldCount = 0;
+    const soldDeltas = [];
     for (const [resId, qty] of Object.entries(this.state.vault)) {
       if (qty > 0 && RESOURCES[resId]?.value > 0) {
         total += this.getItemValue(resId) * qty;
         soldCount += qty;
+        soldDeltas.push([resId, -qty]);
         delete this.state.vault[resId];
       }
     }
@@ -1093,13 +1933,21 @@ export class HydroDigGame {
       }
     }
     if (total > 0) {
-      this.state.cash += total;
-      this.state.totalEarned += total;
+      const interestMult = 1 + (this.state.upgrades.upg_vault_interest || 0) * 0.06;
+      const finalTotal = Math.round(total * interestMult * (this._econRewardMult || 1));
+      this.state.cash = Math.round((this.state.cash + finalTotal) * 100) / 100;
+      this.state.totalEarned += finalTotal;
+      // #11: Per-item deltas instead of vault_replace so concurrent teammate ores are never wiped
+      for (const [resId, d] of soldDeltas) {
+        this.mp?.notifyVaultDelta(resId, d);
+      }
+      this.mp?.notifyCashDelta(finalTotal, `sell_${soldCount}`);
+      this._logEconomy('earn', { amount: finalTotal, source: `sell_${soldCount}_items` });
       this._trackMetric('itemsSold', soldCount);
       this._trackMetric('totalEarned', this.state.totalEarned, true);
       this.sound.playSell();
-      this._spawnPopup(new THREE.Vector3(this.player.x, this.player.y + 2.2, this.player.z), `+${formatMoney(total)}`, '#ffe07d');
-      this.ui.toast(`Sold ${soldCount} items for ${formatMoney(total)}!`, 'gold');
+      this._spawnPopup(new THREE.Vector3(this.player.x, this.player.y + 2.2, this.player.z), `+${formatMoney(finalTotal)}`, '#ffe07d');
+      this.ui.toast(`Sold ${soldCount} items for ${formatMoney(finalTotal)}!`, 'gold');
       this.ui.syncAll(this);
     } else {
       this.ui.toast('No ores or gems to sell yet!');
@@ -1109,20 +1957,28 @@ export class HydroDigGame {
   smeltAllVault() {
     this.sound.unlock();
     let count = 0;
+    const vaultDeltas = {};
     for (const [resId, qty] of Object.entries({ ...this.state.vault })) {
       const def = RESOURCES[resId];
       if (!def || qty <= 0) continue;
       if (def.smeltsTo) {
         this.state.vault[def.smeltsTo] = (this.state.vault[def.smeltsTo] || 0) + qty;
         delete this.state.vault[resId];
+        vaultDeltas[resId] = (vaultDeltas[resId] || 0) - qty;
+        vaultDeltas[def.smeltsTo] = (vaultDeltas[def.smeltsTo] || 0) + qty;
         count += qty;
       } else if (def.polishesTo && this.state.upgrades.world_foundry) {
         this.state.vault[def.polishesTo] = (this.state.vault[def.polishesTo] || 0) + qty;
         delete this.state.vault[resId];
+        vaultDeltas[resId] = (vaultDeltas[resId] || 0) - qty;
+        vaultDeltas[def.polishesTo] = (vaultDeltas[def.polishesTo] || 0) + qty;
         count += qty;
       }
     }
     if (count > 0) {
+      for (const [resId, d] of Object.entries(vaultDeltas)) {
+        if (d !== 0) this.mp?.notifyVaultDelta(resId, d);
+      }
       this._trackMetric('itemsSmelted', count);
       this.sound.playSmelt();
       this.ui.toast(`Smelted ${count} ores into gleaming ingots!`, 'gold');
@@ -1135,14 +1991,21 @@ export class HydroDigGame {
 
   vacuumLooseItems() {
     let count = 0;
+    const vaultDeltas = {};
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       if (it.resId !== 'dirt') {
         this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+        vaultDeltas[it.resId] = (vaultDeltas[it.resId] || 0) + 1;
         count++;
       }
       this.itemGroup.remove(it.mesh);
       this.items.splice(i, 1);
+    }
+    if (count > 0) {
+      for (const [resId, d] of Object.entries(vaultDeltas)) {
+        this.mp?.notifyVaultDelta(resId, d);
+      }
     }
     this.ui.toast(`Collected ${count} loose items into your Vault!`, 'aqua');
     this.ui.syncAll(this);
@@ -1150,18 +2013,170 @@ export class HydroDigGame {
 
   // ==================== WORLD HEIGHT & PHYSICS HELPERS ====================
   getTerrainY(x, z) {
+    const b = this.getPitBounds();
     // Raised wooden dock near river center
-    if (x >= -3.0 && x <= 3.0 && z >= -13.2 && z <= -10.0) return 0.09;
+    if (x >= -3.0 && x <= 3.0 && z >= -b.edge - 2.2 && z <= -b.edge + 1.0) return 0.09;
     // Raised wooden bridge leading north across the river
-    if (x >= 14.8 && x <= 19.2 && z >= -20.25 && z <= -9.75) return 0.33;
+    const brX = 17 + b.eastOffset;
+    if (x >= brX - 2.2 && x <= brX + 2.2 && z >= -b.edge - 9.25 && z <= -b.edge + 1.25) return 0.33;
     // River zone
-    if (z < -10.9 && z > -19.2) return -1.5;
+    if (z < -b.edge + 0.1 && z > -b.edge - 8.2) return -1.5;
     // Claim dig grid
     const gx = Math.round(x / CELL) * CELL;
     const gz = Math.round(z / CELL) * CELL;
     const cell = this.cells.get(`${gx},${gz}`);
     if (cell) return -cell.depth * 0.75;
     return 0;
+  }
+
+  // ==================== 9.7 TOOL COOLDOWN (SHOVEL / PICKAXE / PAN) ====================
+  _getDigCooldown(toolId = 'shovel') {
+    const lvl = this.state?.ownedTools?.[toolId] || 1;
+    const upgShovel = this.state?.upgrades?.upg_shovel || 0;
+    const speedReduction = (lvl - 1) * 0.045 + upgShovel * 0.03;
+    return Math.max(0.24, Math.min(0.55, 0.50 - speedReduction));
+  }
+
+  _startToolCooldown(toolId = 'shovel') {
+    const dur = this._getDigCooldown(toolId);
+    this._toolCooldownMax = dur;
+    this._toolCooldown = dur;
+  }
+
+  // ==================== 9.7 EXCLUSIVE AETHER VEHICLES ====================
+  _getBestOwnedVehicle() {
+    if (this.state?.upgrades?.veh_star_hauler) return 'star_hauler';
+    if (this.state?.upgrades?.veh_aether_buggy) return 'aether_buggy';
+    return null;
+  }
+
+  _syncVehicleButton() {
+    const best = this._getBestOwnedVehicle();
+    const btn = document.getElementById('btn-vehicle');
+    const lbl = document.getElementById('vehicle-btn-label');
+    const touchBtn = document.getElementById('touch-drive-btn');
+    if (btn) {
+      btn.classList.toggle('hidden', !best);
+      btn.classList.toggle('active-toggle', Boolean(this.drivingVehicle));
+      btn.setAttribute('aria-pressed', String(Boolean(this.drivingVehicle)));
+    }
+    if (lbl) {
+      lbl.textContent = this.drivingVehicle ? 'Exit' : 'Drive';
+    }
+    if (touchBtn) {
+      touchBtn.classList.toggle('hidden', !best);
+      touchBtn.classList.toggle('pressed', Boolean(this.drivingVehicle));
+    }
+    if (best && this._vehicleTypeBuilt !== best) {
+      this._buildVehicleMesh(best);
+    }
+  }
+
+  _buildVehicleMesh(vehId) {
+    if (this.vehicleMesh) {
+      this.scene.remove(this.vehicleMesh);
+      this.vehicleMesh = null;
+    }
+    this._vehicleThrusters = [];
+    this._vehicleLight = null;
+    this._vehicleTypeBuilt = vehId;
+
+    const isHauler = vehId === 'star_hauler';
+    const g = new THREE.Group();
+    const bodyCol = isHauler ? 0x1e1b2e : 0x4c1d95;
+    const accentCol = isHauler ? 0xfacc15 : 0x38d6f5;
+    const glowCol = isHauler ? 0xf59e0b : 0xd946ef;
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: bodyCol, metalness: 0.72, roughness: 0.25 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: accentCol, metalness: 0.85, roughness: 0.18, emissive: accentCol, emissiveIntensity: 0.35 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 0.45, transparent: true, opacity: 0.7, roughness: 0.08 });
+    const thrusterMat = new THREE.MeshStandardMaterial({ color: glowCol, emissive: glowCol, emissiveIntensity: 2.2, roughness: 0.1 });
+
+    const w = isHauler ? 2.5 : 1.75;
+    const h = isHauler ? 0.95 : 0.6;
+    const d = isHauler ? 4.1 : 2.95;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
+    chassis.position.y = isHauler ? 0.98 : 0.72;
+    g.add(chassis);
+
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.14, d + 0.06), accentMat);
+    trim.position.y = chassis.position.y + 0.08;
+    g.add(trim);
+
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.74, isHauler ? 0.78 : 0.56, d * 0.46), glassMat);
+    cab.position.set(0, chassis.position.y + h * 0.5 + 0.24, isHauler ? 0.55 : 0.1);
+    g.add(cab);
+
+    if (isHauler) {
+      const bay = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.62, 1.55), bodyMat);
+      bay.position.set(0, chassis.position.y + 0.62, -1.05);
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), thrusterMat);
+      core.position.set(0, chassis.position.y + 1.05, -1.05);
+      g.add(bay, core);
+      this._vehicleThrusters.push(core);
+    }
+
+    const podOffsets = isHauler
+      ? [[-1.38, 0.45, -1.2], [1.38, 0.45, -1.2], [-1.38, 0.45, 1.2], [1.38, 0.45, 1.2]]
+      : [[-0.98, 0.36, -0.92], [0.98, 0.36, -0.92], [-0.98, 0.36, 0.92], [0.98, 0.36, 0.92]];
+    for (const [px, py, pz] of podOffsets) {
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(isHauler ? 0.42 : 0.3, isHauler ? 0.48 : 0.34, 0.28, 12), accentMat);
+      pod.position.set(px, py + 0.14, pz);
+      const glow = new THREE.Mesh(new THREE.CylinderGeometry(isHauler ? 0.32 : 0.22, isHauler ? 0.22 : 0.14, 0.14, 12), thrusterMat);
+      glow.position.set(px, py - 0.04, pz);
+      g.add(pod, glow);
+      this._vehicleThrusters.push(glow);
+    }
+
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+    for (const lx of [-w * 0.32, w * 0.32]) {
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), lampMat);
+      bulb.position.set(lx, chassis.position.y + 0.05, d * 0.52);
+      g.add(bulb);
+    }
+    const headlight = new THREE.PointLight(0xfff3b0, 0, isHauler ? 24 : 18, 1.4);
+    headlight.position.set(0, chassis.position.y + 0.6, d * 0.6 + 1.5);
+    g.add(headlight);
+    this._vehicleLight = headlight;
+
+    g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    const b = this.getPitBounds();
+    this.vehiclePos.set(b.edge + 3.0, this.getTerrainY(b.edge + 3.0, -4.5), -4.5);
+    g.position.copy(this.vehiclePos);
+    g.rotation.y = this.vehicleYaw + Math.PI;
+    this.vehicleMesh = g;
+    this.scene.add(g);
+  }
+
+  toggleVehicle() {
+    const best = this._getBestOwnedVehicle();
+    if (!best) {
+      this.sound.playError();
+      this.ui.toast('Unlock an Aether Vehicle in Shop → Claim & World (requires Aether Core Caldera)!', 'error');
+      return;
+    }
+    if (!this.vehicleMesh || this._vehicleTypeBuilt !== best) {
+      this._buildVehicleMesh(best);
+    }
+    if (this.drivingVehicle) {
+      this.drivingVehicle = null;
+      this.player.x += 2.2;
+      this.player.y = this.getTerrainY(this.player.x, this.player.z);
+      this.avatar.visible = this.cameraMode === 'tp';
+      if (this._vehicleLight) this._vehicleLight.intensity = 0;
+      this.ui.toast('Exited vehicle (F to drive)', 'aqua');
+      this.sound.playClink(false);
+    } else {
+      this.drivingVehicle = best;
+      this.vehiclePos.set(this.player.x, this.player.y, this.player.z);
+      this.vehicleYaw = this.player.yaw;
+      this.avatar.visible = false;
+      if (this._vehicleLight) this._vehicleLight.intensity = this.timeOfDay === 2 ? 42 : 16;
+      const name = best === 'star_hauler' ? 'Star-Hauler Mining Rig' : 'Aether Hover-Buggy';
+      this.ui.toast(`Driving ${name}! Auto-scooping ores • F to Exit`, 'gold');
+      this.sound.playTravel();
+    }
+    this._syncVehicleButton();
   }
 
   // ==================== ITEMS, PARTICLES, POPUPS ====================
@@ -1173,6 +2188,7 @@ export class HydroDigGame {
       const old = this.items.splice(remIdx, 1)[0];
       if (old.resId !== 'dirt') {
         this.state.vault[old.resId] = (this.state.vault[old.resId] || 0) + 1;
+        this.mp?.notifyVaultDelta(old.resId, 1);
       }
       this.itemGroup.remove(old.mesh);
     }
@@ -1269,8 +2285,27 @@ export class HydroDigGame {
     if (!m) return;
     this.machineGroup.remove(m.group);
     this.machines.delete(key);
+    // #10: Safely dispose per-machine geometries & non-shared materials to prevent GPU leaks
+    const sharedMats = new Set(Object.values(this.mats || {}));
+    const disposedGeoms = new Set();
+    m.group.traverse((o) => {
+      if (o.geometry && !disposedGeoms.has(o.geometry) && typeof o.geometry.dispose === 'function') {
+        disposedGeoms.add(o.geometry);
+        o.geometry.dispose();
+      }
+      if (o.material) {
+        const list = Array.isArray(o.material) ? o.material : [o.material];
+        for (const mat of list) {
+          if (mat && !sharedMats.has(mat) && typeof mat.dispose === 'function') {
+            mat.dispose();
+          }
+        }
+      }
+    });
     if (refund) {
       this.state.machineInventory[m.type] = (this.state.machineInventory[m.type] || 0) + 1;
+      this.mp?.notifyMachineInvDelta(m.type, 1);
+      this.mp?.notifyMachineRemove(this.state.currentSite, key);
       this._syncHotbarAndTools();
       this.ui.toast(`Picked up ${this._machineName(m.type)}`, 'aqua');
       this.sound.playPlace();
@@ -1291,7 +2326,9 @@ export class HydroDigGame {
       type.startsWith('drill_') ||
       type === 'auto_washer' ||
       type === 'sprinkler' ||
-      type === 'gem_polisher'
+      type === 'sprinkler_mega' ||
+      type === 'gem_polisher' ||
+      type === 'gem_synth'
     );
   }
 
@@ -1299,8 +2336,9 @@ export class HydroDigGame {
     const pressureMult = 1 + (this.state.upgrades.upg_pressure || 0) * 0.2;
     const copperLvl = this.state.upgrades.upg_pipe_copper || 0;
     const lossFactor = Math.max(0.25, 1 - copperLvl * 0.15);
-    const maxBoostCap = Math.max(999, Math.round(520 * pressureMult));
-    const boostGain = Math.round(130 * pressureMult);
+    const maxBoostCap = Math.max(1800, Math.round(1250 * pressureMult));
+    const boostGain1 = Math.round(130 * pressureMult);
+    const boostGain2 = Math.round(380 * pressureMult);
 
     for (const m of this.machines.values()) m.pressure = 0;
 
@@ -1308,7 +2346,10 @@ export class HydroDigGame {
     const queue = [];
     for (const m of this.machines.values()) {
       if (m.type.startsWith('intake_')) {
-        const base = m.type === 'intake_cloutium' ? 520 : m.type === 'intake_brass' ? 260 : 120;
+        const base =
+          m.type === 'intake_cryo' ? 1250 :
+          m.type === 'intake_cloutium' ? 520 :
+          m.type === 'intake_brass' ? 260 : 120;
         m.pressure = Math.round(base * pressureMult);
         queue.push({ node: m, pressure: m.pressure, usedBoosters: new Set() });
       }
@@ -1329,8 +2370,9 @@ export class HydroDigGame {
         const loss = Math.round(4 * lossFactor);
         let nextP = curP - loss;
         let nextBoosters = usedBoosters;
-        if (n.type === 'pipe_booster' && !usedBoosters.has(nKey)) {
-          nextP = Math.max(nextP, Math.min(maxBoostCap, curP + boostGain));
+        if ((n.type === 'pipe_booster' || n.type === 'pipe_booster_t2') && !usedBoosters.has(nKey)) {
+          const bGain = n.type === 'pipe_booster_t2' ? boostGain2 : boostGain1;
+          nextP = Math.max(nextP, Math.min(maxBoostCap, curP + bGain));
           nextBoosters = new Set(usedBoosters);
           nextBoosters.add(nKey);
         }
@@ -1371,20 +2413,28 @@ export class HydroDigGame {
 
   _canPlaceAt(type, gx, gz) {
     if (this.machines.has(`${gx},${gz}`)) return false;
+    const b = this.getPitBounds();
+    const maxC = b.half * CELL;
     if (type.startsWith('intake_')) {
-      return gz === -10 && gx >= -10 && gx <= 10;
+      return gz === b.intakeZ && gx >= -maxC && gx <= maxC;
     }
-    // Allow building on claim or near town plaza
-    return gx >= -10 && gx <= 14 && gz >= -10 && gz <= 10;
+    return gx >= -maxC && gx <= maxC + 4 && gz >= -maxC && gz <= maxC;
   }
 
   _usePrimaryAction() {
     if (!this.running || this.modalOpen) return;
     this.sound.unlock();
-    this.swingAnim = 1.0;
 
     const slot = this.hotbarSlots[this.selectedHotbar];
     if (!slot) return;
+
+    // 9.7 Crisp cooldown on manual Shovel digging, Pickaxe vein mining & Pan scooping
+    if (slot.kind === 'tool' && (slot.id === 'shovel' || slot.id === 'pickaxe' || slot.id === 'pan')) {
+      if (this._toolCooldown > 0) return;
+      this._startToolCooldown(slot.id);
+    }
+
+    this.swingAnim = 1.0;
 
     // 1. Placing a machine or pipe!
     if (slot.kind === 'machine') {
@@ -1392,7 +2442,7 @@ export class HydroDigGame {
       const hit = this._getAimHit();
       const targetPt = hit ? hit.point : new THREE.Vector3(this.player.x, 0, this.player.z).addScaledVector(this._forwardVec(), 4);
       const gx = Math.round(targetPt.x / CELL) * CELL;
-      const gz = mType.startsWith('intake_') ? -10 : Math.round(targetPt.z / CELL) * CELL;
+      const gz = mType.startsWith('intake_') ? this.getPitBounds().intakeZ : Math.round(targetPt.z / CELL) * CELL;
 
       if (!this._canPlaceAt(mType, gx, gz)) {
         this.sound.playError();
@@ -1408,6 +2458,8 @@ export class HydroDigGame {
 
       if (this._spawnMachine(mType, gx, gz, this.buildRot)) {
         this.state.machineInventory[mType] -= 1;
+        this.mp?.notifyMachineInvDelta(mType, -1);
+        this.mp?.notifyMachinePlace(this.state.currentSite, `${gx},${gz}`, mType, gx, gz, this.buildRot);
         this.sound.playPlace();
         this._spawnParticles(new THREE.Vector3(gx, this.getTerrainY(gx, gz) + 0.6, gz), 0xfacc15, 7, 2.5);
         this._syncHotbarAndTools();
@@ -1514,42 +2566,58 @@ export class HydroDigGame {
     const shovelLvl = this.state.ownedTools.shovel || 1;
     const powerMult = 1 + (this.state.upgrades.upg_shovel || 0) * 0.22;
     const maxDepth = this.getMaxDigDepth();
+    const site = this.getCurrentSite();
+    const digDmg = shovelLvl + (this.state.upgrades.upg_dig_speed || 0);
+    const strataHP = Math.max(1, (site.hardness || 1) + Math.floor(cell.depth / 2));
 
     this.sound.playDig();
-    this._spawnParticles(point, 0x8b5a2b, 10, 3.6);
+    this._spawnParticles(point, site.palette.dirtTint === 0xffffff ? 0x8b5a2b : site.palette.dirtTint, 10, 3.6);
     this._trackMetric('dirtDug', 1);
 
-    // Lower terrain slightly if under maxDepth
-    if (cell.depth < maxDepth && Math.random() < (0.35 + shovelLvl * 0.14)) {
-      cell.depth += 1;
-      const topY = -cell.depth * 0.75;
-      cell.mesh.position.y = topY - 3.5;
-      cell.mesh.material = this._layerMat(cell.depth);
-      if (cell.veinMesh) cell.veinMesh.position.y = topY + 0.05;
-      // Also lower any machine sitting directly on top and refresh water links
-      const m = this.machines.get(key);
-      if (m && !m.type.startsWith('intake_')) {
-        m.y = topY;
-        m.group.position.y = topY;
-        this._recomputeWaterNetwork();
+    // Tougher strata progression: lower terrain once cumulative dig power breaks the layer!
+    if (cell.depth < maxDepth) {
+      cell.hp = (cell.hp || 0) + digDmg;
+      if (cell.hp >= strataHP) {
+        cell.hp = 0;
+        cell.depth += 1;
+        this.mp?.notifyDig(site.id, key, cell.depth);
+        const topY = -cell.depth * 0.75;
+        cell.mesh.position.y = topY - 3.5;
+        cell.mesh.material = this._layerMat(cell.depth);
+        if (cell.veinMesh) cell.veinMesh.position.y = topY + 0.05;
+        const m = this.machines.get(key);
+        if (m && !m.type.startsWith('intake_')) {
+          m.y = topY;
+          m.group.position.y = topY;
+          this._recomputeWaterNetwork();
+        }
+      } else if (strataHP >= 3) {
+        this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.55, 0)), `STRATA ${cell.hp}/${strataHP}`, '#fbbf24');
       }
     }
 
     // Spawn dirt clumps + direct ore discovery!
-    const dirtCount = Math.min(3, Math.floor((1 + (shovelLvl >= 3 ? 1 : 0)) * (powerMult >= 1.8 ? 1.5 : 1)));
+    const dirtCount = Math.min(4, Math.floor((1 + (shovelLvl >= 3 ? 1 : 0)) * (powerMult >= 1.8 ? 1.5 : 1)));
     for (let i = 0; i < dirtCount; i++) {
       this._spawnItem('dirt', point.x + (Math.random() - 0.5) * 0.5, point.y + 0.45, point.z + (Math.random() - 0.5) * 0.5, 0, 2.6, 0, 1, cell.depth);
     }
 
-    // Chance to pop a glistening raw nugget straight out!
-    const directOreChance = 0.26 + shovelLvl * 0.12 + (powerMult - 1) * 0.15;
+    // Chance to pop a glistening raw nugget straight out (+ Cosmic scoop & Twin-Vein!)
+    const basePopCount = shovelLvl >= 7 ? 3 : shovelLvl >= 6 ? 2 : 1;
+    const directOreChance = 0.24 + Math.min(0.65, shovelLvl * 0.1 + (powerMult - 1) * 0.12);
+    const doubleChance = (this.state.upgrades.upg_double_drop || 0) * 0.12;
     if (Math.random() < directOreChance) {
-      const res = this._rollResource(cell.depth);
-      this._spawnItem(res, point.x, point.y + 0.7, point.z);
-      if (RESOURCES[res].kind === 'gem') {
-        this._trackMetric('gemsFound', 1);
-        this.sound.playGem();
-        this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.8, 0)), `${RESOURCES[res].short.toUpperCase()}!`, '#38d6f5');
+      const popTotal = basePopCount * (Math.random() < doubleChance ? 2 : 1);
+      for (let p = 0; p < popTotal; p++) {
+        const res = this._rollResource(cell.depth, shovelLvl >= 6 ? 1.4 : 1);
+        this._spawnItem(res, point.x + (Math.random() - 0.5) * 0.4, point.y + 0.7, point.z + (Math.random() - 0.5) * 0.4);
+        if (RESOURCES[res].kind === 'gem') {
+          this._trackMetric('gemsFound', 1);
+          this.sound.playGem();
+          if (p === 0) {
+            this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.85, 0)), `${RESOURCES[res].short.toUpperCase()}!`, '#38d6f5');
+          }
+        }
       }
     }
     this.ui.syncAll(this);
@@ -1562,17 +2630,23 @@ export class HydroDigGame {
     this.sound.playPickaxe();
     this._spawnParticles(point, 0x94a3b8, 10, 4.0);
 
-    // Richer payout on visible veins!
     const bonus = cell.veinMesh ? 2 : 1;
     if (cell.veinMesh && Math.random() < 0.45) {
       this.veinGroup.remove(cell.veinMesh);
       cell.veinMesh = null;
     }
 
-    const yields = bonus * (pickLvl >= 3 ? 2 : 1);
+    const critChance = (this.state.upgrades.upg_pickaxe_crit || 0) * 0.16;
+    const isCrit = Math.random() < critChance;
+    const pickYield =
+      pickLvl >= 5 ? 8 :
+      pickLvl >= 4 ? 5 :
+      pickLvl >= 3 ? 3 :
+      pickLvl >= 2 ? 2 : 1;
+    const yields = Math.min(12, bonus * pickYield * (isCrit ? 2 : 1));
     for (let i = 0; i < yields; i++) {
-      const depthRoll = Math.min(6, cell.depth + (pickLvl >= 2 ? 1 : 0));
-      const res = this._rollResource(depthRoll, 1.25);
+      const depthRoll = Math.min(12, cell.depth + pickLvl);
+      const res = this._rollResource(depthRoll, 1.25 + pickLvl * 0.12);
       this._spawnItem(res, point.x, point.y + 0.65, point.z);
       if (RESOURCES[res].kind === 'gem') {
         this._trackMetric('gemsFound', 1);
@@ -1580,12 +2654,12 @@ export class HydroDigGame {
       }
     }
     this._trackMetric('dirtDug', 1);
-    this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.9, 0)), bonus > 1 ? 'VEIN CRACKED!' : 'ORE!', '#ffe07d');
+    this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.9, 0)), isCrit ? 'CRIT JACKPOT!' : bonus > 1 ? 'VEIN CRACKED!' : 'ORE!', isCrit ? '#f472b6' : '#ffe07d');
   }
 
   _getPanCapacity() {
     const lvl = this.state.ownedTools.pan || 1;
-    return lvl >= 3 ? 10 : lvl === 2 ? 6 : 3;
+    return lvl >= 5 ? 24 : lvl >= 4 ? 16 : lvl >= 3 ? 10 : lvl === 2 ? 6 : 3;
   }
 
   _scoopIntoPan(key, point) {
@@ -1609,23 +2683,28 @@ export class HydroDigGame {
   _washPan() {
     if (this.panDirt.length === 0) return;
     const panLvl = this.state.ownedTools.pan || 1;
-    const luckBonus = panLvl >= 3 ? 1.7 : panLvl === 2 ? 1.35 : 1.0;
-    const multYield = panLvl >= 3 ? 2 : 1;
+    const luckBonus = panLvl >= 5 ? 2.6 : panLvl >= 4 ? 2.1 : panLvl >= 3 ? 1.7 : panLvl === 2 ? 1.35 : 1.0;
+    const multYield = panLvl >= 5 ? 5 : panLvl >= 4 ? 3 : panLvl >= 3 ? 2 : 1;
 
     this.sound.playSplash();
     const pos = new THREE.Vector3(this.player.x, Math.max(0.2, this.player.y + 0.6), this.player.z - 0.8);
     this._spawnParticles(pos, 0x38bdf8, 16, 4.0);
 
     let gems = 0;
+    const vaultDeltas = {};
     for (const depth of this.panDirt) {
       for (let m = 0; m < multYield; m++) {
         const res = this._rollResource(depth, luckBonus);
         this.state.vault[res] = (this.state.vault[res] || 0) + 1;
+        vaultDeltas[res] = (vaultDeltas[res] || 0) + 1;
         if (RESOURCES[res].kind === 'gem') gems++;
       }
     }
     const washedCount = this.panDirt.length;
     this.panDirt = [];
+    for (const [resId, d] of Object.entries(vaultDeltas)) {
+      this.mp?.notifyVaultDelta(resId, d);
+    }
     this._trackMetric('itemsWashed', washedCount);
     if (gems > 0) {
       this._trackMetric('gemsFound', gems);
@@ -1678,6 +2757,7 @@ export class HydroDigGame {
       this.heldItem = { resId: it.resId, mesh, valueMult: it.valueMult || 1 };
     } else {
       this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+      this.mp?.notifyVaultDelta(it.resId, 1);
     }
     this.itemGroup.remove(it.mesh);
     this.items.splice(this.items.indexOf(it), 1);
@@ -1690,17 +2770,20 @@ export class HydroDigGame {
     this.sound.unlock();
 
     // Near Shop Stall?
-    if (Math.hypot(this.player.x - 18.5, this.player.z + 3.5) < 5.5) {
+    const shopPos = this.shopPos || new THREE.Vector3(18.5, 1.0, -3.5);
+    const sellPos = this.sellPos || new THREE.Vector3(17.5, 0.8, 2.5);
+    const b = this.getPitBounds();
+    if (Math.hypot(this.player.x - shopPos.x, this.player.z - shopPos.z) < 5.5) {
       this.ui.openModal('shop-modal');
       return;
     }
     // Near Sell Scale?
-    if (Math.hypot(this.player.x - 17.5, this.player.z - 2.5) < 5.0) {
+    if (Math.hypot(this.player.x - sellPos.x, this.player.z - sellPos.z) < 5.0) {
       this.sellAllCarriedAndVault();
       return;
     }
     // Near River with Pan dirt?
-    if (this.player.z < -8.0 && this.panDirt.length > 0) {
+    if (this.player.z < -b.edge + 3.0 && this.panDirt.length > 0) {
       this._washPan();
       return;
     }
@@ -1716,17 +2799,22 @@ export class HydroDigGame {
     }
     // Otherwise collect closest item within 4.5m!
     let picked = 0;
+    const vaultDeltas = {};
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
       if (it.resId === 'dirt') continue;
       if (Math.hypot(it.x - this.player.x, it.z - this.player.z) < 4.5) {
         this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+        vaultDeltas[it.resId] = (vaultDeltas[it.resId] || 0) + 1;
         this.itemGroup.remove(it.mesh);
         this.items.splice(i, 1);
         picked++;
       }
     }
     if (picked > 0) {
+      for (const [resId, d] of Object.entries(vaultDeltas)) {
+        this.mp?.notifyVaultDelta(resId, d);
+      }
       this.sound.playClink(true);
       this.ui.toast(`Collected ${picked} ore/gems into Vault!`, 'aqua');
       this.ui.syncAll(this);
@@ -1750,6 +2838,7 @@ export class HydroDigGame {
       for (const m of this.machines.values()) {
         this.state.placedMachines.push({ type: m.type, gx: m.gx, gz: m.gz, rot: m.rot });
       }
+      this._saveCurrentSiteToMap();
       localStorage.setItem(SAVE_KEY, JSON.stringify(this.state));
       this.hasSave = true;
     } catch (_) {
@@ -1763,17 +2852,33 @@ export class HydroDigGame {
       if (!raw) return;
       const saved = JSON.parse(raw);
       const defaults = this._createDefaultState();
+      const liveSharedCash = this.mp?.hasReceivedShared ? this.state.cash : null;
+      const liveSharedVault = this.mp?.hasReceivedShared ? { ...this.state.vault } : null;
+      const liveSharedInv = this.mp?.hasReceivedShared ? { ...this.state.machineInventory } : null;
       this.state = {
         ...defaults,
         ...saved,
         ownedTools: { ...defaults.ownedTools, ...(saved.ownedTools || {}) },
         upgrades: { ...defaults.upgrades, ...(saved.upgrades || {}) },
-        machineInventory: { ...defaults.machineInventory, ...(saved.machineInventory || {}) },
-        vault: { ...defaults.vault, ...(saved.vault || {}) },
+        machineInventory: liveSharedInv || { ...defaults.machineInventory, ...(saved.machineInventory || {}) },
+        vault: liveSharedVault || { ...defaults.vault, ...(saved.vault || {}) },
+        cash: liveSharedCash !== null ? liveSharedCash : (saved.cash ?? defaults.cash),
         stats: { ...defaults.stats, ...(saved.stats || {}) },
+        currentSite: saved.currentSite || 'riverbank',
+        unlockedSites: Array.isArray(saved.unlockedSites) && saved.unlockedSites.length ? saved.unlockedSites : ['riverbank'],
+        sites: saved.sites && typeof saved.sites === 'object' ? { ...saved.sites } : {},
         cellDepths: { ...(saved.cellDepths || {}) },
         placedMachines: Array.isArray(saved.placedMachines) ? saved.placedMachines : [],
       };
+      if (!this.state.sites[this.state.currentSite]) {
+        this.state.sites[this.state.currentSite] = {
+          cellDepths: this.state.cellDepths,
+          placedMachines: this.state.placedMachines,
+        };
+      }
+      this.state.stats.sitesUnlocked = Math.max(this.state.stats.sitesUnlocked || 1, this.state.unlockedSites.length);
+      this._applySiteAtmosphere(this.getCurrentSite(), true);
+      this._rebuildDigGridForSite(this.getCurrentSite());
 
       // Clear starter loose items, held item, pan dirt & existing machines
       for (const it of this.items) this.itemGroup.remove(it.mesh);
@@ -1803,6 +2908,8 @@ export class HydroDigGame {
       this._updatePlayerLight();
       this._rebuildPipeMaterials();
       this._recomputeWaterNetwork();
+      this._syncVehicleButton();
+      if (this.mp) this.mp.applySiteState(this.state.currentSite);
       this._syncHotbarAndTools();
       this.ui.syncAll(this);
     } catch (_) {
@@ -1828,6 +2935,8 @@ export class HydroDigGame {
   restockStarter() {
     this.state.machineInventory.pipe_straight = (this.state.machineInventory.pipe_straight || 0) + 2;
     this.state.cash += 120;
+    this.mp?.notifyMachineInvDelta('pipe_straight', 2);
+    this.mp?.notifyCashDelta(120, 'restock');
     this._syncHotbarAndTools();
     this.ui.syncAll(this);
     this.ui.toast('Restocked +2 Straight Pipes & $120 starter grant!', 'gold');
@@ -1839,6 +2948,13 @@ export class HydroDigGame {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      if (this.composer) this.composer.setSize(window.innerWidth, window.innerHeight);
+      if (this.bloomPass) {
+        this.bloomPass.setSize(
+          Math.max(1, Math.floor(window.innerWidth * 0.5)),
+          Math.max(1, Math.floor(window.innerHeight * 0.5))
+        );
+      }
     });
 
     window.addEventListener('keydown', (e) => {
@@ -1866,13 +2982,20 @@ export class HydroDigGame {
       if (code === 'KeyB') {
         e.preventDefault();
         this.ui.toggleModal('shop-modal');
+      } else if (code === 'KeyG') {
+        e.preventDefault();
+        this.ui.toggleModal('sites-modal');
       } else if (code === 'KeyI' || code === 'Tab') {
         e.preventDefault();
         this.ui.toggleModal('vault-modal');
       } else if (code === 'Escape') {
         this.ui.closeAllModals();
+        this.mp?.setDrawerOpen(false);
       } else if (this.modalOpen) {
         return;
+      } else if (code === 'Enter') {
+        e.preventDefault();
+        this.mp?.focusChatFromHotkey();
       } else if (code === 'KeyE') {
         this._interactKey();
       } else if (code === 'KeyQ') {
@@ -1891,6 +3014,17 @@ export class HydroDigGame {
         this.cycleTimeOfDay();
       } else if (code === 'KeyM') {
         this.toggleMagnet();
+      } else if (code === 'KeyH') {
+        this.ui.toggleCompactHUD?.();
+      } else if (code === 'KeyN') {
+        const vis = this.minimap?.toggle?.();
+        this.ui.toast(vis ? 'Minimap shown (N)' : 'Minimap hidden (N)', 'aqua');
+      } else if (code === 'KeyP') {
+        this.mp?.sendWaypointPing?.();
+      } else if (code === 'KeyV') {
+        this.mp?.toggleQuickSayBar?.();
+      } else if (code === 'KeyF') {
+        this.toggleVehicle();
       } else if (code.startsWith('Digit')) {
         const n = parseInt(code.replace('Digit', ''), 10);
         if (n >= 1 && n <= 9) this.selectHotbar(n - 1);
@@ -1941,8 +3075,8 @@ export class HydroDigGame {
     this.canvas.addEventListener('mousemove', (e) => {
       if (!this.running || this.modalOpen) return;
       if (document.pointerLockElement === this.canvas) {
-        this.player.yaw -= e.movementX * 0.0024;
-        this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - e.movementY * 0.0024));
+        this.player.yaw -= e.movementX * 0.0024 * (this.mouseSens || 1);
+        this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - e.movementY * 0.0024 * (this.mouseSens || 1)));
         return;
       }
       // Seamless free-look without dragging when pointer lock isn't active
@@ -1957,8 +3091,8 @@ export class HydroDigGame {
       // Ignore giant cursor jumps when re-entering canvas
       if (Math.hypot(dx, dy) > 120) return;
       if (this.mouseDown) this.dragDist += Math.hypot(dx, dy);
-      this.player.yaw -= dx * 0.0042;
-      this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - dy * 0.0042));
+      this.player.yaw -= dx * 0.0042 * (this.mouseSens || 1);
+      this.player.pitch = Math.max(-1.28, Math.min(1.15, this.player.pitch - dy * 0.0042 * (this.mouseSens || 1)));
     });
 
     window.addEventListener('wheel', (e) => {
@@ -2025,18 +3159,41 @@ export class HydroDigGame {
       this.decorGroups.coreHalo.rotation.x += dt * 0.7;
       this.decorGroups.coreHalo.rotation.z += dt * 0.45;
     }
+    if (this.decorGroups.skyport) {
+      const sa = this.elapsed * 0.22;
+      this.decorGroups.skyport.position.set(Math.cos(sa) * 19, 13.5 + Math.sin(sa * 2) * 0.8, Math.sin(sa) * 19);
+      this.decorGroups.skyport.rotation.y = -sa + Math.PI / 2;
+    }
+    if (this.decorGroups.omegaCrown) {
+      this.decorGroups.omegaCrown.rotation.y += dt * 1.4;
+      this.decorGroups.omegaCrown.rotation.x += dt * 0.65;
+    }
     for (const c of this.clouds) {
       c.position.x += dt * 0.65;
       if (c.position.x > 65) c.position.x = -65;
     }
+    if (this.skyMat) this.skyMat.uniforms.uTime.value = this.elapsed;
 
     if (!this.running) {
       // Orbit camera showcasing the bright sunlit mining claim!
       const ang = this.elapsed * 0.14;
       this.camera.position.set(Math.sin(ang) * 26, 13.5, Math.cos(ang) * 24);
       this.camera.lookAt(3, -0.5, -1);
-      this.renderer.render(this.scene, this.camera);
+      if (this.composer) this.composer.render();
+      else this.renderer.render(this.scene, this.camera);
       return;
+    }
+
+    // Tick manual tool cooldown & update crosshair arc fill
+    if (this._toolCooldown > 0) {
+      this._toolCooldown = Math.max(0, this._toolCooldown - dt);
+      const pct = Math.max(0, Math.min(1, 1 - this._toolCooldown / Math.max(0.01, this._toolCooldownMax)));
+      if (this._cooldownRingEl) {
+        this._cooldownRingEl.style.setProperty('--cd-deg', `${Math.round(pct * 360)}deg`);
+        this._cooldownRingEl.classList.add('active');
+      }
+    } else if (this._cooldownRingEl && this._cooldownRingEl.classList.contains('active')) {
+      this._cooldownRingEl.classList.remove('active');
     }
 
     this._updatePlayer(dt);
@@ -2044,18 +3201,23 @@ export class HydroDigGame {
     this._updateItems(dt);
     this._updateHelpers(dt);
     this._updateParticles(dt);
+    this._updateFactoryAmbience(dt);
     this._updatePopups(dt);
     this._updateGhostAndPrompt();
+    this.mp?.update(dt);
+    this.minimap?.update(dt);
 
-    // Royal Mint passive income
+    // Royal Mint + Guild Royalties passive income
     const mintLvl = this.state.upgrades.world_mint || 0;
-    if (mintLvl > 0) {
+    const roiLvl = this.state.upgrades.upg_passive_roi || 0;
+    if (mintLvl > 0 || roiLvl > 0) {
       this.mintTimer += dt;
       if (this.mintTimer >= 1.0) {
         this.mintTimer -= 1.0;
-        const inc = mintLvl * 12;
+        const inc = Math.round((mintLvl * 24 + roiLvl * 85) * (this.getCurrentSite().mult || 1));
         this.state.cash += inc;
         this.state.totalEarned += inc;
+        this.mp?.notifyCashDelta(inc, 'mint');
         this._trackMetric('totalEarned', this.state.totalEarned, true);
       }
     }
@@ -2090,32 +3252,40 @@ export class HydroDigGame {
       this.ui.syncHUDLight(this);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 
   _updatePlayer(dt) {
     if (!this.modalOpen) {
-      const moveX = (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) - (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0);
-      const moveZ = (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) - (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0);
+      const keyX = (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) - (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0);
+      const keyZ = (this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0) - (this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0);
+      const moveX = keyX !== 0 ? keyX : (this.touchMoveX || 0);
+      const moveZ = keyZ !== 0 ? keyZ : (this.touchMoveZ || 0);
       const sprint = this.keys['ShiftLeft'] || this.keys['ShiftRight'] ? 1.55 : 1.0;
       const boots = 1 + (this.state.upgrades.upg_boots || 0) * 0.1;
-      const speed = 7.2 * sprint * boots;
+      const vehMult = this.drivingVehicle === 'star_hauler' ? 2.75 : this.drivingVehicle === 'aether_buggy' ? 2.15 : 1.0;
+      const speed = 7.2 * sprint * boots * vehMult;
+      const b = this.getPitBounds();
 
-      if (moveX !== 0 || moveZ !== 0) {
+      if (Math.abs(moveX) > 0.02 || Math.abs(moveZ) > 0.02) {
         const forward = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
         const right = new THREE.Vector3(Math.cos(this.player.yaw), 0, -Math.sin(this.player.yaw));
-        const vel = forward.multiplyScalar(moveZ).add(right.multiplyScalar(moveX)).normalize().multiplyScalar(speed * dt);
-        this.player.x = Math.max(-28, Math.min(30, this.player.x + vel.x));
-        this.player.z = Math.max(-18.2, Math.min(24, this.player.z + vel.z));
+        const raw = forward.multiplyScalar(moveZ).add(right.multiplyScalar(moveX));
+        if (raw.lengthSq() > 1) raw.normalize();
+        const vel = raw.multiplyScalar(speed * dt);
+        this.player.x = Math.max(-b.edge - 16, Math.min(b.edge + 20, this.player.x + vel.x));
+        this.player.z = Math.max(-b.edge - 7.2, Math.min(b.edge + 13, this.player.z + vel.z));
         this.player.bobTime += dt * (sprint > 1 ? 12 : 8.5);
       }
     }
 
-    // Vertical gravity & ground height
+    const b = this.getPitBounds();
     const groundY = this.getTerrainY(this.player.x, this.player.z);
-    const onDock = this.player.x >= -3.0 && this.player.x <= 3.0 && this.player.z >= -13.2 && this.player.z <= -10.0;
-    const onBridge = this.player.x >= 14.8 && this.player.x <= 19.2 && this.player.z >= -20.25 && this.player.z <= -9.75;
-    const minStandingY = (!onDock && !onBridge && this.player.z < -10.9 && this.player.z > -19.2) ? -1.05 : groundY;
+    const onDock = this.player.x >= -3.0 && this.player.x <= 3.0 && this.player.z >= -b.edge - 2.2 && this.player.z <= -b.edge + 1.0;
+    const brX = 17 + b.eastOffset;
+    const onBridge = this.player.x >= brX - 2.2 && this.player.x <= brX + 2.2 && this.player.z >= -b.edge - 9.25 && this.player.z <= -b.edge + 1.25;
+    const minStandingY = (!onDock && !onBridge && this.player.z < -b.edge + 0.1 && this.player.z > -b.edge - 8.2) ? -1.05 : groundY;
     this.player.vy -= 21 * dt;
     this.player.y += this.player.vy * dt;
     if (this.player.y <= minStandingY) {
@@ -2125,12 +3295,52 @@ export class HydroDigGame {
       this.player.doubleJumpReady = false;
     }
 
-    // Update avatar
     this.avatar.position.set(this.player.x, this.player.y, this.player.z);
     this.avatar.rotation.y = this.player.yaw + Math.PI;
+    if (this.vehicleMesh) {
+      if (this.drivingVehicle) {
+        const hover = Math.sin(this.elapsed * 4.2) * 0.12 + 0.22;
+        this.vehiclePos.set(this.player.x, this.player.y + hover, this.player.z);
+        this.vehicleYaw = this.player.yaw;
+        this.vehicleMesh.position.copy(this.vehiclePos);
+        this.vehicleMesh.rotation.y = this.vehicleYaw + Math.PI;
+        if (this._vehicleLight) this._vehicleLight.intensity = this.timeOfDay === 2 ? 42 : 16;
+        for (const t of this._vehicleThrusters) {
+          t.scale.setScalar(0.9 + Math.sin(this.elapsed * 14) * 0.12);
+        }
+        const scoopR = this.drivingVehicle === 'star_hauler' ? 9.0 : 5.5;
+        let scooped = 0;
+        const deltas = {};
+        for (let i = this.items.length - 1; i >= 0; i--) {
+          const it = this.items[i];
+          if (it.resId === 'dirt') continue;
+          if (Math.hypot(it.x - this.player.x, it.z - this.player.z) <= scoopR) {
+            this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+            deltas[it.resId] = (deltas[it.resId] || 0) + 1;
+            this.itemGroup.remove(it.mesh);
+            this.items.splice(i, 1);
+            scooped++;
+          }
+        }
+        if (scooped > 0) {
+          for (const [resId, d] of Object.entries(deltas)) {
+            this.mp?.notifyVaultDelta(resId, d);
+          }
+          this.sound.playClink(true);
+        }
+      } else {
+        this.vehicleMesh.position.y = this.getTerrainY(this.vehiclePos.x, this.vehiclePos.z) + Math.sin(this.elapsed * 2.0) * 0.05 + 0.08;
+      }
+    }
 
-    // Position camera
-    if (this.cameraMode === 'fp') {
+    if (this.drivingVehicle) {
+      const back = this.drivingVehicle === 'star_hauler' ? 11.5 : 8.5;
+      const cx = this.player.x + Math.sin(this.player.yaw) * back;
+      const cz = this.player.z + Math.cos(this.player.yaw) * back;
+      const cy = this.player.y + (this.drivingVehicle === 'star_hauler' ? 6.2 : 4.8) - this.player.pitch * 2.5;
+      this.camera.position.set(cx, Math.max(this.player.y + 2.4, cy), cz);
+      this.camera.lookAt(this.player.x, this.player.y + 1.2, this.player.z);
+    } else if (this.cameraMode === 'fp') {
       const bob = Math.sin(this.player.bobTime) * 0.05;
       this.camera.position.set(this.player.x, this.player.y + 1.85 + bob, this.player.z);
       this.camera.rotation.order = 'YXZ';
@@ -2148,7 +3358,8 @@ export class HydroDigGame {
 
     // Tool swing animation
     if (this.swingAnim > 0) {
-      this.swingAnim = Math.max(0, this.swingAnim - dt * 4.5);
+      const swingRate = this._toolCooldownMax ? 1 / Math.max(0.22, this._toolCooldownMax) : 4.5;
+      this.swingAnim = Math.max(0, this.swingAnim - dt * swingRate);
       const s = Math.sin(this.swingAnim * Math.PI);
       this.toolAnchor.rotation.x = -s * 0.85;
       this.toolAnchor.rotation.z = -s * 0.2;
@@ -2170,7 +3381,7 @@ export class HydroDigGame {
 
       // Visual animations
       if (m.anim.spin && activeWater && m.durability > 0) {
-        m.anim.spin.rotation.y += dt * (m.type === 'sprinkler' ? 5.5 : 3.2) * (pBonus || 1);
+        m.anim.spin.rotation.y += dt * (m.type.startsWith('sprinkler') ? 5.5 : 3.2) * (pBonus || 1);
       }
       if (m.anim.bob && activeWater && m.durability > 0) {
         if (m.anim.bob.userData.baseY === undefined) {
@@ -2183,44 +3394,79 @@ export class HydroDigGame {
         m.anim.pulse.scale.set(s, 1, s);
       }
 
-      // Drill production!
+      // Drill production (Mk.I through Mk.VI Orbital Laser!)
       if (m.type.startsWith('drill_')) {
         if (m.pressure <= 0 || m.durability <= 0) continue;
-        const baseInterval = m.type === 'drill_t4' ? 1.2 : m.type === 'drill_t3' ? 1.5 : m.type === 'drill_t2' ? 2.2 : 4.0;
-        m.timer -= dt * speedMult * (0.75 + Math.min(1.4, m.pressure / 160));
+        const baseInterval =
+          m.type === 'drill_t6' ? 0.70 :
+          m.type === 'drill_t5' ? 0.95 :
+          m.type === 'drill_t4' ? 1.2 :
+          m.type === 'drill_t3' ? 1.5 :
+          m.type === 'drill_t2' ? 2.2 : 4.0;
+        const flowBonus = 1 + (this.state.upgrades.upg_water_flow || 0) * 0.25;
+        m.timer -= dt * speedMult * (0.75 + Math.min(2.2, (m.pressure / 160) * flowBonus));
         if (m.timer <= 0) {
           m.timer = baseInterval;
           m.durability = Math.max(0, m.durability - 0.85 * wearMult);
 
           const cell = this.cells.get(`${m.gx},${m.gz}`);
           const baseDepth = cell ? cell.depth : 0;
-          const tierBoost = m.type === 'drill_t4' ? 3 : m.type === 'drill_t3' ? 2 : m.type === 'drill_t2' ? 1 : 0;
-          const rollDepth = Math.min(6, baseDepth + tierBoost);
+          const tierBoost =
+            m.type === 'drill_t6' ? 6 :
+            m.type === 'drill_t5' ? 4 :
+            m.type === 'drill_t4' ? 3 :
+            m.type === 'drill_t3' ? 2 :
+            m.type === 'drill_t2' ? 1 : 0;
+          const rollDepth = Math.min(12, baseDepth + tierBoost);
 
-          const bursts = m.type === 'drill_t4' ? 2 : 1;
+          const bursts =
+            m.type === 'drill_t6' ? 4 :
+            m.type === 'drill_t5' ? 3 :
+            m.type === 'drill_t4' ? 2 : 1;
           const fx = Math.sin(m.rot * Math.PI / 2);
           const fz = Math.cos(m.rot * Math.PI / 2);
+          const doubleChance = (this.state.upgrades.upg_double_drop || 0) * 0.12;
 
           for (let b = 0; b < bursts; b++) {
-            const res = this._rollResource(rollDepth, 1 + Math.min(0.6, m.pressure / 380));
-            this._spawnItem(res, m.gx + fx * 1.15, m.y + 0.72, m.gz + fz * 1.15, fx * 1.8, 1.5, fz * 1.8);
-            if (RESOURCES[res].kind === 'gem') this._trackMetric('gemsFound', 1);
+            const copies = Math.random() < doubleChance ? 2 : 1;
+            for (let c = 0; c < copies; c++) {
+              const res = this._rollResource(rollDepth, 1 + Math.min(0.9, m.pressure / 380));
+              this._spawnItem(res, m.gx + fx * 1.15, m.y + 0.72, m.gz + fz * 1.15, fx * 1.8, 1.5, fz * 1.8);
+              if (RESOURCES[res].kind === 'gem') this._trackMetric('gemsFound', 1);
+            }
           }
 
           this._spawnParticles(new THREE.Vector3(m.gx + fx * 0.9, m.y + 0.55, m.gz + fz * 0.9), 0x8b5a2b, 4, 2.0);
           if (Math.hypot(m.gx - this.player.x, m.gz - this.player.z) < 16) {
-            this.sound.playDrillThump(0.06);
+            this.sound.playDrillThump(0.07);
           }
         }
       }
 
-      // Sprinkler auto-wash!
-      if (m.type === 'sprinkler' && m.pressure > 0) {
+      // Sprinkler / Typhoon Mist Cannon auto-wash!
+      if ((m.type === 'sprinkler' || m.type === 'sprinkler_mega') && m.pressure > 0) {
         m.timer -= dt;
         if (m.timer <= 0) {
-          m.timer = 1.6;
-          this._splashWashNearby(m.gx, m.gz, 4.4);
-          this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.05, m.gz), 0x38bdf8, 5, 3.4);
+          m.timer = m.type === 'sprinkler_mega' ? 1.1 : 1.6;
+          this._splashWashNearby(m.gx, m.gz, m.type === 'sprinkler_mega' ? 9.2 : 4.4);
+          this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.05, m.gz), 0x38bdf8, 6, 3.8);
+        }
+      }
+
+      // Void Magnet Tower — pulls all loose non-dirt items within 14m straight to Vault!
+      if (m.type === 'void_magnet') {
+        m.timer -= dt;
+        if (m.timer <= 0) {
+          m.timer = 1.25;
+          for (let j = this.items.length - 1; j >= 0; j--) {
+            const it = this.items[j];
+            if (it.resId !== 'dirt' && it.age > 0.6 && Math.hypot(it.x - m.gx, it.z - m.gz) <= 14.2) {
+              this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+              this.mp?.notifyVaultDelta(it.resId, 1);
+              this.itemGroup.remove(it.mesh);
+              this.items.splice(j, 1);
+            }
+          }
         }
       }
 
@@ -2257,6 +3503,7 @@ export class HydroDigGame {
         const d = Math.hypot(dx, dz);
         if (d < 1.35) {
           this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+          this.mp?.notifyVaultDelta(it.resId, 1);
           this.itemGroup.remove(it.mesh);
           this.items.splice(i, 1);
           this.sound.playClink(true);
@@ -2278,8 +3525,8 @@ export class HydroDigGame {
         const fx = Math.sin(m.rot * Math.PI / 2);
         const fz = Math.cos(m.rot * Math.PI / 2);
 
-        if (m.type === 'conveyor' || m.type === 'conveyor_turbo' || m.type === 'conveyor_ramp') {
-          const spd = m.type === 'conveyor_turbo' ? 6.2 : 3.0;
+        if (m.type === 'conveyor' || m.type === 'conveyor_turbo' || m.type === 'conveyor_ramp' || m.type === 'conveyor_hyper') {
+          const spd = m.type === 'conveyor_hyper' ? 11.5 : m.type === 'conveyor_turbo' ? 6.2 : 3.0;
           it.onBelt = true;
           it.vx = fx * spd + (gx - it.x) * (Math.abs(fz) * 3.0);
           it.vz = fz * spd + (gz - it.z) * (Math.abs(fx) * 3.0);
@@ -2287,6 +3534,10 @@ export class HydroDigGame {
           if (it.y < targetY) {
             it.y = targetY;
             it.vy = m.type === 'conveyor_ramp' ? 1.8 : 0;
+          }
+          if (m.type === 'conveyor_hyper' && it.lastMachineKey !== `${gx},${gz}`) {
+            it.lastMachineKey = `${gx},${gz}`;
+            it.valueMult = (it.valueMult || 1) * 1.12;
           }
         } else if (m.type === 'ore_sorter') {
           it.onBelt = true;
@@ -2317,15 +3568,25 @@ export class HydroDigGame {
           }
           this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.0, m.gz), 0x38bdf8, 5, 2.2);
           continue;
-        } else if ((m.type === 'crucible' || m.type === 'auto_smelter') && RESOURCES[it.resId]?.smeltsTo) {
+        } else if ((m.type === 'crucible' || m.type === 'auto_smelter' || m.type === 'plasma_refinery') && RESOURCES[it.resId]?.smeltsTo) {
           const barId = RESOURCES[it.resId].smeltsTo;
-          const mult = (it.valueMult || 1) * (m.type === 'auto_smelter' ? 1.4 : 1.0);
+          const mult = (it.valueMult || 1) * (m.type === 'plasma_refinery' ? 1.75 : m.type === 'auto_smelter' ? 1.4 : 1.0);
           this.itemGroup.remove(it.mesh);
           this.items.splice(i, 1);
           this._spawnItem(barId, m.gx + fx * 1.15, m.y + 1.0, m.gz + fz * 1.15, fx * 2.0, 2.0, fz * 2.0, mult);
           this._trackMetric('itemsSmelted', 1);
           this.sound.playSmelt();
-          this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.3, m.gz), 0xff6a00, 8, 2.8);
+          this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.3, m.gz), m.type === 'plasma_refinery' ? 0xf97316 : 0xff6a00, 8, 2.8);
+          continue;
+        } else if (m.type === 'plasma_refinery' && RESOURCES[it.resId]?.polishesTo) {
+          const cutId = RESOURCES[it.resId].polishesTo;
+          const mult = (it.valueMult || 1) * 1.75;
+          this.itemGroup.remove(it.mesh);
+          this.items.splice(i, 1);
+          this._spawnItem(cutId, m.gx + fx * 1.15, m.y + 1.0, m.gz + fz * 1.15, fx * 2.0, 2.0, fz * 2.0, mult);
+          this._trackMetric('itemsSmelted', 1);
+          this.sound.playGem();
+          this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.3, m.gz), 0xe879f9, 8, 2.8);
           continue;
         } else if (m.type === 'gem_polisher' && RESOURCES[it.resId]?.polishesTo && m.pressure > 0) {
           const cutId = RESOURCES[it.resId].polishesTo;
@@ -2335,10 +3596,25 @@ export class HydroDigGame {
           this.sound.playGem();
           this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.3, m.gz), 0xc084fc, 8, 2.6);
           continue;
-        } else if (m.type === 'auto_seller' && it.resId !== 'dirt') {
-          const payout = Math.round(this.getItemValue(it.resId, it.valueMult || 1) * 1.05);
+        } else if (m.type === 'gem_synth' && it.resId !== 'dirt' && m.pressure > 0) {
+          if (it.lastMachineKey !== `${gx},${gz}`) {
+            it.lastMachineKey = `${gx},${gz}`;
+            const nextId = RESOURCES[it.resId]?.polishesTo || RESOURCES[it.resId]?.smeltsTo || it.resId;
+            const mult = (it.valueMult || 1) * 2.2;
+            this.itemGroup.remove(it.mesh);
+            this.items.splice(i, 1);
+            this._spawnItem(nextId, m.gx + fx * 1.15, m.y + 1.0, m.gz + fz * 1.15, fx * 2.4, 2.0, fz * 2.4, mult);
+            this.sound.playGem();
+            this._spawnParticles(new THREE.Vector3(m.gx, m.y + 1.4, m.gz), 0xe879f9, 10, 3.0);
+            continue;
+          }
+        } else if ((m.type === 'auto_seller' || m.type === 'auto_seller_gold') && it.resId !== 'dirt') {
+          const bonus = m.type === 'auto_seller_gold' ? 1.45 : 1.05;
+          const payout = Math.round(this.getItemValue(it.resId, it.valueMult || 1) * bonus * (this._econRewardMult || 1));
           this.state.cash += payout;
           this.state.totalEarned += payout;
+          this.mp?.notifyCashDelta(payout, m.type);
+          this._logEconomy('earn', { amount: payout, source: m.type });
           this._trackMetric('itemsSold', 1);
           this._trackMetric('totalEarned', this.state.totalEarned, true);
           this.sound.playSell();
@@ -2366,27 +3642,31 @@ export class HydroDigGame {
       }
 
       // Sell if tossed onto the Town Sell Scale!
-      if (it.resId !== 'dirt' && Math.hypot(it.x - 17.5, it.z - 2.5) < 1.9) {
-        const payout = this.getItemValue(it.resId, it.valueMult || 1);
+      const sp = this.sellPos || new THREE.Vector3(17.5, 0.8, 2.5);
+      if (it.resId !== 'dirt' && Math.hypot(it.x - sp.x, it.z - sp.z) < 1.9) {
+        const payout = Math.round(this.getItemValue(it.resId, it.valueMult || 1) * (this._econRewardMult || 1));
         this.state.cash += payout;
         this.state.totalEarned += payout;
+        this.mp?.notifyCashDelta(payout, 'sell_scale');
+        this._logEconomy('earn', { amount: payout, source: 'sell_scale' });
         this._trackMetric('itemsSold', 1);
         this._trackMetric('totalEarned', this.state.totalEarned, true);
         this.sound.playSell();
-        this._spawnPopup(new THREE.Vector3(17.5, 1.8, 2.5), `+${formatMoney(payout)}`, '#ffe07d');
+        this._spawnPopup(new THREE.Vector3(sp.x, 1.8, sp.z), `+${formatMoney(payout)}`, '#ffe07d');
         this.itemGroup.remove(it.mesh);
         this.items.splice(i, 1);
         continue;
       }
 
       // River auto-wash if dirt lands directly in water!
-      if (it.resId === 'dirt' && it.z < -11.0 && it.z > -19.0) {
+      const rb = this.getPitBounds();
+      if (it.resId === 'dirt' && it.z < -rb.edge && it.z > -rb.edge - 8.0) {
         const washDepth = Math.max(1, typeof it.depth === 'number' ? it.depth : 1);
         const res = this._rollResource(washDepth, 1.05);
         this._spawnParticles(new THREE.Vector3(it.x, 0, it.z), 0x38bdf8, 8, 2.8);
         this.itemGroup.remove(it.mesh);
         this.items.splice(i, 1);
-        this._spawnItem(res, it.x, 0.3, -10.5, 0, 2.2, 2.0, it.valueMult || 1, washDepth);
+        this._spawnItem(res, it.x, 0.3, -rb.edge + 0.5, 0, 2.2, 2.0, it.valueMult || 1, washDepth);
         this._trackMetric('itemsWashed', 1);
         if (RESOURCES[res]?.kind === 'gem') {
           this._trackMetric('gemsFound', 1);
@@ -2434,6 +3714,7 @@ export class HydroDigGame {
         const it = this.items[j];
         if (it.resId !== 'dirt' && it.age > 2.0 && Math.hypot(it.x - h.mesh.position.x, it.z - h.mesh.position.z) < 4.5) {
           this.state.vault[it.resId] = (this.state.vault[it.resId] || 0) + 1;
+          this.mp?.notifyVaultDelta(it.resId, 1);
           this.itemGroup.remove(it.mesh);
           this.items.splice(j, 1);
           break;
@@ -2456,6 +3737,111 @@ export class HydroDigGame {
       p.mesh.position.y += p.vy * dt;
       p.mesh.position.z += p.vz * dt;
       p.mesh.scale.setScalar(Math.max(0.05, p.life / p.maxLife));
+    }
+  }
+
+  // 9.7 Pooled low-cost factory ambient particles + lightweight mobile LOD culling
+  _spawnAmbParticle(kind, x, y, z, vx, vy, vz, life = 1.1) {
+    const cap = this._isMobilePerf ? 28 : 56;
+    if (this._ambParticles.length >= cap) return;
+    const mat = this._ambPoolMats[kind] || this._ambPoolMats.mist;
+    const mesh = new THREE.Mesh(this._ambPoolGeo, mat);
+    mesh.position.set(x, y, z);
+    this.particleGroup.add(mesh);
+    this._ambParticles.push({ mesh, vx, vy, vz, life, maxLife: life, kind });
+  }
+
+  _updateFactoryAmbience(dt) {
+    // Move existing ambient particles
+    for (let i = this._ambParticles.length - 1; i >= 0; i--) {
+      const p = this._ambParticles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particleGroup.remove(p.mesh);
+        this._ambParticles.splice(i, 1);
+        continue;
+      }
+      if (p.kind === 'mist') p.vy -= 2.4 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.scale.setScalar(Math.max(0.15, (p.life / p.maxLife) * (p.kind === 'spark' ? 1.2 : 0.9)));
+    }
+
+    this._ambientEmitAccum += dt;
+    const emitInterval = this._isMobilePerf ? 0.24 : 0.12;
+    if (this._ambientEmitAccum < emitInterval) return;
+    this._ambientEmitAccum = 0;
+
+    const px = this.player.x;
+    const pz = this.player.z;
+    const lodDist = this._isMobilePerf ? 28 : 46;
+
+    // Emit faint crucible embers, pressurized pipe mist, and sprinkler arcs
+    let emitted = 0;
+    const maxPerTick = this._isMobilePerf ? 2 : 4;
+    for (const m of this.machines.values()) {
+      if (emitted >= maxPerTick) break;
+      const d = Math.hypot(m.gx - px, m.gz - pz);
+      if (d > lodDist) continue;
+      if ((m.type === 'crucible' || m.type === 'auto_smelter' || m.type === 'plasma_refinery') && Math.random() < 0.45) {
+        this._spawnAmbParticle(
+          'ember',
+          m.gx + (Math.random() - 0.5) * 0.7,
+          m.y + 1.05,
+          m.gz + (Math.random() - 0.5) * 0.7,
+          (Math.random() - 0.5) * 0.35,
+          0.9 + Math.random() * 0.8,
+          (Math.random() - 0.5) * 0.35,
+          0.95
+        );
+        emitted++;
+      } else if (m.pressure > 0 && (m.type === 'sprinkler' || m.type === 'sprinkler_mega') && Math.random() < 0.55) {
+        const ang = Math.random() * Math.PI * 2;
+        this._spawnAmbParticle(
+          'mist',
+          m.gx,
+          m.y + 1.15,
+          m.gz,
+          Math.cos(ang) * (1.8 + Math.random() * 1.1),
+          1.4 + Math.random() * 0.6,
+          Math.sin(ang) * (1.8 + Math.random() * 1.1),
+          0.75
+        );
+        emitted++;
+      } else if (m.pressure > 0 && m.type.startsWith('pipe_') && Math.random() < 0.08) {
+        this._spawnAmbParticle(
+          'mist',
+          m.gx + (Math.random() - 0.5) * 0.5,
+          m.y + 0.62,
+          m.gz + (Math.random() - 0.5) * 0.5,
+          (Math.random() - 0.5) * 0.25,
+          0.55 + Math.random() * 0.35,
+          (Math.random() - 0.5) * 0.25,
+          0.65
+        );
+        emitted++;
+      }
+    }
+
+    // Subtle gem sparkles & distance LOD culling on ore veins
+    for (const c of this.cells.values()) {
+      if (!c.veinMesh) continue;
+      const dist = Math.hypot(c.gx - px, c.gz - pz);
+      c.veinMesh.visible = dist <= lodDist;
+      if (emitted < maxPerTick && dist <= 18 && Math.random() < 0.06) {
+        this._spawnAmbParticle(
+          'spark',
+          c.gx + (Math.random() - 0.5) * 0.8,
+          -c.depth * 0.75 + 0.32,
+          c.gz + (Math.random() - 0.5) * 0.8,
+          0,
+          0.45 + Math.random() * 0.35,
+          0,
+          0.7
+        );
+        emitted++;
+      }
     }
   }
 
@@ -2491,7 +3877,7 @@ export class HydroDigGame {
       this._updateGhostMesh(mType);
       const pt = hit ? hit.point : new THREE.Vector3(this.player.x, 0, this.player.z).addScaledVector(this._forwardVec(), 4);
       const gx = Math.round(pt.x / CELL) * CELL;
-      const gz = mType.startsWith('intake_') ? -10 : Math.round(pt.z / CELL) * CELL;
+      const gz = mType.startsWith('intake_') ? this.getPitBounds().intakeZ : Math.round(pt.z / CELL) * CELL;
       const y = mType.startsWith('intake_') ? -0.15 : this.getTerrainY(gx, gz);
       this.ghostGroup.position.set(gx, y, gz);
       this.ghostGroup.rotation.y = this.buildRot * (Math.PI / 2);
@@ -2503,18 +3889,59 @@ export class HydroDigGame {
         });
       }
       this.ghostGroup.visible = true;
+
+      // 9.7 Directional forward arrow beam on directional machines
+      const isDir = mType.startsWith('conveyor') || mType.startsWith('drill_') || mType.startsWith('intake_') || mType === 'ore_sorter' || mType === 'hopper';
+      if (this._dirArrowGroup) {
+        this._dirArrowGroup.visible = isDir;
+        if (this._dirArrowMat) {
+          this._dirArrowMat.color.setHex(mType.startsWith('conveyor') || mType === 'ore_sorter' ? 0xfbbf24 : 0x38d6f5);
+        }
+      }
+
+      // 9.7 Glowing cyan/amber snap-link connectors to adjacent compatible water nodes or conveyors
+      if (this._snapGuideGroup) {
+        const isWater = this._isWaterNode(mType);
+        const isBelt = mType.startsWith('conveyor') || mType === 'ore_sorter' || mType === 'hopper';
+        const dirs = [[CELL, 0, Math.PI / 2], [-CELL, 0, -Math.PI / 2], [0, CELL, 0], [0, -CELL, Math.PI]];
+        let anyLink = false;
+        this._snapGuideGroup.position.set(gx, y + 0.62, gz);
+        for (let i = 0; i < 4; i++) {
+          const [dx, dz, ang] = dirs[i];
+          const nb = this.machines.get(`${gx + dx},${gz + dz}`);
+          const matchWater = isWater && nb && this._isWaterNode(nb.type);
+          const matchBelt = isBelt && nb && (nb.type.startsWith('conveyor') || nb.type === 'ore_sorter' || nb.type.startsWith('drill_') || nb.type === 'crucible' || nb.type === 'auto_smelter' || nb.type === 'auto_seller' || nb.type === 'auto_seller_gold');
+          const slotSnap = this._snapBars[i];
+          if (matchWater || matchBelt) {
+            anyLink = true;
+            slotSnap.holder.visible = true;
+            slotSnap.holder.position.set(dx * 0.5, 0, dz * 0.5);
+            slotSnap.holder.rotation.y = ang;
+            const mat = matchWater ? this._snapMatWater : this._snapMatBelt;
+            slotSnap.bar.material = mat;
+            slotSnap.orb.material = mat;
+          } else {
+            slotSnap.holder.visible = false;
+          }
+        }
+        this._snapGuideGroup.visible = anyLink;
+      }
     } else {
       this.ghostGroup.visible = false;
+      if (this._snapGuideGroup) this._snapGuideGroup.visible = false;
     }
 
     // Contextual crosshair prompt
     let prompt = '';
     if (!this.modalOpen) {
-      if (Math.hypot(this.player.x - 18.5, this.player.z + 3.5) < 5.5) {
+      const shopP = this.shopPos || new THREE.Vector3(18.5, 1.0, -3.5);
+      const sellP = this.sellPos || new THREE.Vector3(17.5, 0.8, 2.5);
+      const pb = this.getPitBounds();
+      if (Math.hypot(this.player.x - shopP.x, this.player.z - shopP.z) < 5.5) {
         prompt = '[E] Open Hydro Depot Shop';
-      } else if (Math.hypot(this.player.x - 17.5, this.player.z - 2.5) < 5.0) {
+      } else if (Math.hypot(this.player.x - sellP.x, this.player.z - sellP.z) < 5.0) {
         prompt = '[E] Sell Carried & Vault Ores';
-      } else if (this.player.z < -8.0 && this.panDirt.length > 0) {
+      } else if (this.player.z < -pb.edge + 3.0 && this.panDirt.length > 0) {
         prompt = `[E / Click] Wash Pan (${this.panDirt.length} Dirt)`;
       } else if (hit?.object?.userData?.machineKey) {
         const m = this.machines.get(hit.object.userData.machineKey);
@@ -2528,7 +3955,12 @@ export class HydroDigGame {
       } else if (hit?.object?.userData?.isTerrain && slot?.id === 'shovel') {
         const c = this.cells.get(hit.object.userData.key);
         if (c) {
-          const tierName = c.depth >= 5 ? 'Core Mythril' : c.depth >= 3 ? 'Deep Slate' : c.depth >= 1 ? 'Rocky Clay' : 'Topsoil';
+          const tierName =
+            c.depth >= 9 ? 'Astral Abyss' :
+            c.depth >= 7 ? 'Magma Mantle' :
+            c.depth >= 5 ? 'Core Mythril' :
+            c.depth >= 3 ? 'Deep Slate' :
+            c.depth >= 1 ? 'Rocky Clay' : 'Topsoil';
           prompt = `Dig ${tierName} (Depth ${c.depth}/${this.getMaxDigDepth()})`;
         }
       }

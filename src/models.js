@@ -81,6 +81,30 @@ export function createSharedMaterials(tex) {
       color: 0x38d6f5, metalness: 0.32, roughness: 0.16,
       emissive: 0x0ea5e9, emissiveIntensity: 0.85,
     }),
+    titanium: new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0, metalness: 0.94, roughness: 0.14,
+      emissive: 0x334155, emissiveIntensity: 0.25,
+    }),
+    aether: new THREE.MeshStandardMaterial({
+      color: 0xe879f9, metalness: 0.78, roughness: 0.14,
+      emissive: 0xa21caf, emissiveIntensity: 0.75,
+    }),
+    aetherDouble: new THREE.MeshStandardMaterial({
+      color: 0xe879f9, metalness: 0.78, roughness: 0.14,
+      emissive: 0xa21caf, emissiveIntensity: 0.75, side: THREE.DoubleSide,
+    }),
+    cosmic: new THREE.MeshStandardMaterial({
+      color: 0xfde047, metalness: 0.95, roughness: 0.08,
+      emissive: 0x0ea5e9, emissiveIntensity: 0.85,
+    }),
+    plasma: new THREE.MeshStandardMaterial({
+      color: 0xf97316, metalness: 0.55, roughness: 0.15,
+      emissive: 0xea580c, emissiveIntensity: 1.25,
+    }),
+    voidMat: new THREE.MeshStandardMaterial({
+      color: 0x4c1d95, metalness: 0.85, roughness: 0.12,
+      emissive: 0x9333ea, emissiveIntensity: 1.1,
+    }),
   };
 }
 
@@ -172,8 +196,12 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
   switch (type) {
     case 'intake_iron':
     case 'intake_brass':
-    case 'intake_cloutium': {
-      const bodyMat = type === 'intake_cloutium' ? mats.cloutium : type === 'intake_brass' ? mats.brass : mats.iron;
+    case 'intake_cloutium':
+    case 'intake_cryo': {
+      const bodyMat =
+        type === 'intake_cryo' ? mats.titanium :
+        type === 'intake_cloutium' ? mats.cloutium :
+        type === 'intake_brass' ? mats.brass : mats.iron;
       const base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.7, 1.15), mats.darkIron);
       base.position.y = 0.35;
       g.add(base);
@@ -275,62 +303,75 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
       break;
     }
 
-    case 'pipe_booster': {
-      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.98, 12), mats.brass);
+    case 'pipe_booster':
+    case 'pipe_booster_t2': {
+      const isT2 = type === 'pipe_booster_t2';
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.98, 12), isT2 ? mats.cloutium : mats.brass);
       tube.rotation.x = Math.PI / 2;
       tube.position.y = 0.45;
       const fA = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.048, 8, 16), mats.darkIron);
       fA.position.set(0, 0.45, -0.86);
       const fB = fA.clone();
       fB.position.z = 0.86;
-      // CapsuleGeometry keeps the red booster tank red even after copper-pipe upgrades
-      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.33, 0.42, 8, 14), mats.redPaint);
-      tank.position.y = 0.88;
+      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(isT2 ? 0.38 : 0.33, isT2 ? 0.56 : 0.42, 8, 14), isT2 ? mats.arcane : mats.redPaint);
+      tank.position.y = 0.92;
       const gaugeFrame = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.032, 8, 16), mats.darkIron);
       gaugeFrame.position.set(0, 0.96, 0.34);
       const gaugeFace = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), mats.steel);
       gaugeFace.scale.z = 0.25;
       gaugeFace.position.set(0, 0.96, 0.34);
       g.add(tube, fA, fB, tank, gaugeFrame, gaugeFace);
-      waterCore = makeWaterRing(0.36, 0.05, 0.88, 0, 0, Math.PI / 2);
+      waterCore = makeWaterRing(isT2 ? 0.42 : 0.36, 0.055, 0.9, 0, 0, Math.PI / 2);
       anim.pulse = tank;
       break;
     }
 
-    case 'sprinkler': {
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.16, 12), mats.darkIron);
+    case 'sprinkler':
+    case 'sprinkler_mega': {
+      const isMega = type === 'sprinkler_mega';
+      const s = isMega ? 1.32 : 1.0;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34 * s, 0.42 * s, 0.16, 12), mats.darkIron);
       base.position.y = 0.08;
-      const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.82, 10), mats.iron);
-      stand.position.y = 0.52;
+      const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * s, 0.26 * s, 0.86 * s, 10), isMega ? mats.cloutium : mats.iron);
+      stand.position.y = 0.52 * s;
       g.add(base, stand);
       const head = new THREE.Group();
-      head.position.y = 1.02;
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.16, 10), mats.brass);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.1, 0.1), mats.brass);
-      const n1 = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.2, 8), mats.cloutium);
-      n1.position.x = 0.58;
+      head.position.y = 1.04 * s;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * s, 0.14 * s, 0.16 * s, 10), isMega ? mats.gold : mats.brass);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.18 * s, 0.1 * s, 0.1 * s), isMega ? mats.titanium : mats.brass);
+      const n1 = new THREE.Mesh(new THREE.ConeGeometry(0.1 * s, 0.22 * s, 8), isMega ? mats.aether : mats.cloutium);
+      n1.position.x = 0.6 * s;
       n1.rotation.z = -Math.PI / 2;
       const n2 = n1.clone();
-      n2.position.x = -0.58;
+      n2.position.x = -0.6 * s;
       n2.rotation.z = Math.PI / 2;
       head.add(cap, arm, n1, n2);
+      if (isMega) {
+        const arm2 = arm.clone();
+        arm2.rotation.y = Math.PI / 2;
+        head.add(arm2);
+      }
       g.add(head);
       anim.spin = head;
-      waterCore = makeWaterRing(0.24, 0.048, 0.58, 0, 0, Math.PI / 2);
+      waterCore = makeWaterRing(0.24 * s, 0.05, 0.58 * s, 0, 0, Math.PI / 2);
       break;
     }
 
     case 'drill_t1':
     case 'drill_t2':
     case 'drill_t3':
-    case 'drill_t4': {
+    case 'drill_t4':
+    case 'drill_t5':
+    case 'drill_t6': {
+      const isT6 = type === 'drill_t6';
+      const isT5 = type === 'drill_t5';
       const isT4 = type === 'drill_t4';
       const isT3 = type === 'drill_t3';
       const isT2 = type === 'drill_t2';
-      const bodyMat = isT4 ? mats.gold : isT3 ? mats.cloutium : isT2 ? mats.brass : mats.iron;
-      const accent = isT4 ? mats.arcane : isT3 ? mats.arcane : isT2 ? mats.amberPaint : mats.redPaint;
-      const s = isT4 ? 1.2 : isT3 ? 1.08 : isT2 ? 1.04 : 1.0;
-      const bodyH = isT4 ? 1.18 : isT3 ? 1.08 : 1.0;
+      const bodyMat = isT6 ? mats.cosmic : isT5 ? mats.aether : isT4 ? mats.gold : isT3 ? mats.cloutium : isT2 ? mats.brass : mats.iron;
+      const accent = isT6 ? mats.aether : isT5 ? mats.cloutium : isT4 ? mats.arcane : isT3 ? mats.arcane : isT2 ? mats.amberPaint : mats.redPaint;
+      const s = isT6 ? 1.38 : isT5 ? 1.28 : isT4 ? 1.2 : isT3 ? 1.08 : isT2 ? 1.04 : 1.0;
+      const bodyH = isT6 ? 1.45 : isT5 ? 1.3 : isT4 ? 1.18 : isT3 ? 1.08 : 1.0;
       const frameH = 0.42;
 
       // Grounded skid frame with corner pillars so the spinning auger is clearly visible
@@ -381,19 +422,27 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
       anim.bob = piston;
 
       // Tier-differentiating industrial silhouettes (exhaust stacks & side pods)
-      if (isT2 || isT3 || isT4) {
+      if (isT2 || isT3 || isT4 || isT5 || isT6) {
         for (const sx of [-0.42 * s, 0.42 * s]) {
           const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.55, 8), mats.darkIron);
           stack.position.set(sx, frameH + bodyH + 0.18, -0.32 * s);
           g.add(stack);
         }
       }
-      if (isT3 || isT4) {
+      if (isT3 || isT4 || isT5 || isT6) {
         for (const sx of [-0.62 * s, 0.62 * s]) {
-          const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.62 * s, 10), isT4 ? mats.cloutium : mats.darkIron);
+          const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.62 * s, 10), isT6 ? mats.aether : isT5 ? mats.titanium : isT4 ? mats.cloutium : mats.darkIron);
           pod.position.set(sx, frameH + bodyH * 0.45, 0);
           g.add(pod);
         }
+      }
+      if (isT6) {
+        const beam = noShadow(new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.2, 6.2, 10),
+          new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.42 })
+        ));
+        beam.position.set(0, 4.9, 0);
+        g.add(beam);
       }
 
       // Glowing pressure collar seated neatly on top of housing around piston
@@ -402,10 +451,12 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
     }
 
     case 'conveyor':
-    case 'conveyor_turbo': {
+    case 'conveyor_turbo':
+    case 'conveyor_hyper': {
+      const isHyper = type === 'conveyor_hyper';
       const isTurbo = type === 'conveyor_turbo';
-      const sideMat = isTurbo ? mats.amberPaint : mats.iron;
-      const beltMat = isTurbo ? mats.turboBelt : mats.belt;
+      const sideMat = isHyper ? mats.cloutium : isTurbo ? mats.amberPaint : mats.iron;
+      const beltMat = isHyper ? mats.aether : isTurbo ? mats.turboBelt : mats.belt;
       const base = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.22, 1.98), sideMat);
       base.position.y = 0.24;
       g.add(base);
@@ -507,91 +558,121 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
     }
 
     case 'crucible':
-    case 'auto_smelter': {
-      const isAuto = type === 'auto_smelter';
+    case 'auto_smelter':
+    case 'plasma_refinery': {
+      const isPlasma = type === 'plasma_refinery';
+      const isAuto = type === 'auto_smelter' || isPlasma;
       const body = new THREE.Mesh(
-        new THREE.BoxGeometry(1.45, 1.2, 1.45),
-        isAuto ? mats.darkIron : mats.iron
+        new THREE.BoxGeometry(isPlasma ? 1.62 : 1.45, isPlasma ? 1.42 : 1.2, isPlasma ? 1.62 : 1.45),
+        isPlasma ? mats.titanium : isAuto ? mats.darkIron : mats.iron
       );
-      body.position.y = 0.6;
+      body.position.y = isPlasma ? 0.71 : 0.6;
       g.add(body);
 
-      // Glowing recessed firebox mouth & output lip facing +Z
       const mouthFrame = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.14), mats.darkIron);
-      mouthFrame.position.set(0, 0.44, 0.7);
+      mouthFrame.position.set(0, 0.44, isPlasma ? 0.8 : 0.7);
       const mouthGlow = noShadow(new THREE.Mesh(
         new THREE.BoxGeometry(0.56, 0.26, 0.08),
-        isAuto ? mats.arcane : mats.lava
+        isPlasma ? mats.plasma : isAuto ? mats.arcane : mats.lava
       ));
-      mouthGlow.position.set(0, 0.44, 0.75);
-      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.08, 0.28), isAuto ? mats.cloutium : mats.brass);
-      lip.position.set(0, 0.22, 0.84);
+      mouthGlow.position.set(0, 0.44, isPlasma ? 0.85 : 0.75);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.08, 0.28), isPlasma ? mats.gold : isAuto ? mats.cloutium : mats.brass);
+      lip.position.set(0, 0.22, isPlasma ? 0.94 : 0.84);
       g.add(mouthFrame, mouthGlow, lip);
 
-      // Crucible collar + raised torus lip so molten pool sits recessed inside
       const collar = new THREE.Mesh(
         new THREE.CylinderGeometry(0.62, 0.68, 0.2, 14),
-        isAuto ? mats.cloutium : mats.brass
+        isPlasma ? mats.aether : isAuto ? mats.cloutium : mats.brass
       );
-      collar.position.y = 1.26;
+      collar.position.y = isPlasma ? 1.48 : 1.26;
       const rim = new THREE.Mesh(
         new THREE.TorusGeometry(0.54, 0.11, 10, 18),
-        isAuto ? mats.cloutium : mats.brass
+        isPlasma ? mats.gold : isAuto ? mats.cloutium : mats.brass
       );
       rim.rotation.x = Math.PI / 2;
-      rim.position.y = 1.4;
+      rim.position.y = isPlasma ? 1.62 : 1.4;
       g.add(collar, rim);
 
       const glowPool = noShadow(new THREE.Mesh(
         new THREE.CylinderGeometry(0.46, 0.46, 0.08, 14),
-        isAuto ? mats.arcane : mats.lava
+        isPlasma ? mats.plasma : isAuto ? mats.arcane : mats.lava
       ));
-      glowPool.position.y = 1.36;
+      glowPool.position.y = isPlasma ? 1.58 : 1.36;
       g.add(glowPool);
 
-      // Chimney offset cleanly onto back-left corner clear of the crucible rim
       const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.21, 1.12, 10), mats.darkIron);
-      chimney.position.set(-0.56, 1.66, -0.56);
+      chimney.position.set(-0.56, isPlasma ? 1.88 : 1.66, -0.56);
       const chimneyCap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.18, 0.14, 10), isAuto ? mats.cloutium : mats.brass);
-      chimneyCap.position.set(-0.56, 2.24, -0.56);
+      chimneyCap.position.set(-0.56, isPlasma ? 2.46 : 2.24, -0.56);
       g.add(chimney, chimneyCap);
       anim.pulse = glowPool;
       break;
     }
 
-    case 'gem_polisher': {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.44, 1.35), mats.darkIron);
+    case 'gem_polisher':
+    case 'gem_synth': {
+      const isSynth = type === 'gem_synth';
+      const base = new THREE.Mesh(new THREE.BoxGeometry(isSynth ? 1.55 : 1.35, 0.44, isSynth ? 1.55 : 1.35), mats.darkIron);
       base.position.y = 0.22;
       g.add(base);
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.64, 0.72, 16), mats.steel);
-      body.position.y = 0.8;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.64, isSynth ? 0.92 : 0.72, 16), isSynth ? mats.titanium : mats.steel);
+      body.position.y = isSynth ? 0.9 : 0.8;
       g.add(body);
-      // Brass polishing bezel & spinning chuck seating the crystal
-      const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.06, 8, 18), mats.brass);
+      const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.06, 8, 18), isSynth ? mats.gold : mats.brass);
       bezel.rotation.x = Math.PI / 2;
-      bezel.position.y = 1.17;
+      bezel.position.y = isSynth ? 1.37 : 1.17;
       const chuck = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.14, 12), mats.darkIron);
-      chuck.position.y = 1.21;
+      chuck.position.y = isSynth ? 1.41 : 1.21;
       g.add(bezel, chuck);
-      // Side caliper arms framing the gem
       for (const sx of [-0.46, 0.46]) {
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.12), mats.brass);
-        arm.position.set(sx, 1.44, 0);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.56, 0.12), isSynth ? mats.cloutium : mats.brass);
+        arm.position.set(sx, isSynth ? 1.66 : 1.44, 0);
         g.add(arm);
       }
       const gem = noShadow(new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.28, 0),
-        mats.polisherGem
+        new THREE.OctahedronGeometry(isSynth ? 0.38 : 0.28, 0),
+        isSynth ? mats.aether : mats.polisherGem
       ));
-      gem.position.y = 1.54;
+      gem.position.y = isSynth ? 1.82 : 1.54;
       g.add(gem);
       anim.spin = gem;
-      // Front output slot toward +Z
       const slot = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.24, 0.32), mats.brass);
       slot.position.set(0, 0.44, 0.68);
       g.add(slot);
-      // Clean waist pressure ring clear of the base corner
-      waterCore = makeWaterRing(0.64, 0.046, 0.82, 0, 0, Math.PI / 2);
+      waterCore = makeWaterRing(0.64, 0.048, isSynth ? 0.92 : 0.82, 0, 0, Math.PI / 2);
+      break;
+    }
+
+    case 'void_magnet': {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.82, 0.45, 10), mats.darkIron);
+      base.position.y = 0.22;
+      const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 2.0, 8), mats.voidMat);
+      pylon.position.y = 1.35;
+      const core = noShadow(new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 1), mats.aether));
+      core.position.y = 2.65;
+      const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.06, 8, 22), mats.cloutium);
+      ringA.position.y = 2.65;
+      ringA.rotation.x = Math.PI / 3;
+      g.add(base, pylon, core, ringA);
+      anim.spin = ringA;
+      anim.pulse = core;
+      break;
+    }
+
+    case 'auto_contract': {
+      const ped = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 0.95), mats.titanium);
+      ped.position.y = 0.48;
+      const screen = noShadow(new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.72, 0.12), mats.arcane));
+      screen.position.set(0, 1.32, 0.12);
+      screen.rotation.x = -0.22;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.84, 0.1), mats.gold);
+      frame.position.set(0, 1.32, 0.08);
+      frame.rotation.x = -0.22;
+      const dish = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.26, 8), mats.brass);
+      dish.position.set(0.38, 1.98, -0.2);
+      dish.rotation.x = Math.PI;
+      g.add(ped, frame, screen, dish);
+      anim.spin = dish;
       break;
     }
 
@@ -618,9 +699,11 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
       break;
     }
 
-    case 'auto_seller': {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.95, 1.45), mats.gold);
-      frame.position.y = 0.48;
+    case 'auto_seller':
+    case 'auto_seller_gold': {
+      const isRoyal = type === 'auto_seller_gold';
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(isRoyal ? 1.6 : 1.45, isRoyal ? 1.1 : 0.95, isRoyal ? 1.6 : 1.45), isRoyal ? mats.cosmic : mats.gold);
+      frame.position.y = isRoyal ? 0.55 : 0.48;
       g.add(frame);
       // Open-rimmed hopper top chute (DoubleSide so inside wall is visible)
       const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.36, 0.46, 8, 1, true), mats.darkIronDouble);
@@ -724,7 +807,10 @@ export function createMachineMesh(type, mats, tex, copperLevel = 0) {
 export function createViewTool(toolId, level, mats) {
   const g = new THREE.Group();
   const metalMat =
-    level >= 4 ? mats.cloutium :
+    level >= 7 ? mats.cosmic :
+    level === 6 ? mats.aether :
+    level === 5 ? mats.titanium :
+    level === 4 ? mats.cloutium :
     level === 3 ? mats.gold :
     level === 2 ? mats.steel :
     mats.iron;
@@ -744,7 +830,12 @@ export function createViewTool(toolId, level, mats) {
     g.add(grip, shaft, collar, blade);
   } else if (toolId === 'pan') {
     // Hollow sifting pan with brass/steel rim torus
-    const panMat = level >= 3 ? mats.cloutiumDouble : level === 2 ? mats.brassDouble : mats.steelBucketDouble;
+    const panMat =
+      level >= 5 ? mats.aetherDouble :
+      level === 4 ? mats.brassDouble :
+      level >= 3 ? mats.cloutiumDouble :
+      level === 2 ? mats.brassDouble :
+      mats.steelBucketDouble;
     const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.2, 0.1, 18, 1, true), panMat);
     const floor = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.02, 18), panMat);
     floor.position.y = -0.045;
