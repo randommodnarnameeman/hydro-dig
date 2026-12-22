@@ -14,6 +14,7 @@ export class HydroMinimap {
       if (saved === '0') this.visible = false;
     } catch {}
     this._accum = 0;
+    this._lastSiteLabel = '';
 
     // World bounds covered by the minimap
     this.minX = -15;
@@ -64,7 +65,8 @@ export class HydroMinimap {
   update(dt) {
     if (!this.visible || !this.ctx || !this.game.running) return;
     this._accum += dt;
-    if (this._accum < 0.08) return; // ~12.5 FPS refresh keeps CPU trivial
+    const interval = this.game.gfx?.minimapInterval ?? (1 / 12);
+    if (this._accum < interval) return; // 8 FPS Perf / 12 FPS Balanced / 20 FPS Ultra
     this._accum = 0;
     this.render(false);
   }
@@ -288,7 +290,11 @@ export class HydroMinimap {
     // 10. Subtle north badge & site label with grid size
     const lbl = document.getElementById('minimap-site-label');
     if (lbl && site) {
-      lbl.textContent = `${site.short} · ${site.gridLabel || '11×11'}`;
+      const nextLbl = `${site.short} · ${site.gridLabel || '11×11'}`;
+      if (this._lastSiteLabel !== nextLbl) {
+        this._lastSiteLabel = nextLbl;
+        lbl.textContent = nextLbl;
+      }
     }
   }
 }

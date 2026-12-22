@@ -517,13 +517,22 @@ export class HydroMultiplayer {
     this._floatTimers = new Set();
     this._contractObserver = null;
 
+    this._pendingCashDelta = 0;
+    this._pendingCashReason = '';
+    this._cashFlushTimer = null;
+    this._pendingVaultDeltas = {};
+    this._vaultFlushTimer = null;
+    this._onPageHide = () => this._flushAllPending();
+
     this._onWindowOnline = () => {
       if (this.status !== 'online' && this.wsUrl) {
         this._reconnectNow();
       }
     };
     this._onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && this.status !== 'online' && this.wsUrl) {
+      if (document.visibilityState === 'hidden') {
+        this._flushAllPending();
+      } else if (document.visibilityState === 'visible' && this.status !== 'online' && this.wsUrl) {
         this._reconnectNow();
       }
     };
@@ -546,6 +555,8 @@ export class HydroMultiplayer {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', this._onWindowOnline);
       window.addEventListener('resize', this._onResize);
+      window.addEventListener('pagehide', this._onPageHide);
+      window.addEventListener('beforeunload', this._onPageHide);
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this._onVisibilityChange);
@@ -558,6 +569,7 @@ export class HydroMultiplayer {
   }
 
   dispose() {
+    this._flushAllPending();
     this._stopPingLoop();
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
@@ -568,6 +580,14 @@ export class HydroMultiplayer {
     if (this._goalFlushTimer) {
       clearTimeout(this._goalFlushTimer);
       this._goalFlushTimer = null;
+    }
+    if (this._cashFlushTimer) {
+      clearTimeout(this._cashFlushTimer);
+      this._cashFlushTimer = null;
+    }
+    if (this._vaultFlushTimer) {
+      clearTimeout(this._vaultFlushTimer);
+      this._vaultFlushTimer = null;
     }
     if (this._selfDomBubbleTimer) {
       clearTimeout(this._selfDomBubbleTimer);
@@ -582,6 +602,8 @@ export class HydroMultiplayer {
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this._onWindowOnline);
       window.removeEventListener('resize', this._onResize);
+      window.removeEventListener('pagehide', this._onPageHide);
+      window.removeEventListener('beforeunload', this._onPageHide);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -1021,25 +1043,89 @@ export class HydroMultiplayer {
     this._send({ type: 'machine_remove', siteId: sid, key });
   }
 
-  // #11: Shared co-op economy pool with exact cent precision
+  // #11: Shared co-op economy pool with exact cent precision (1.2s batched flush for payouts!)
   notifyCashDelta(delta, reason = '') {
     if (this._applyingShared) return;
     const n = Number(delta);
     if (!Number.isFinite(n)) return;
     const d = Math.round(n * 100) / 100;
     if (d === 0) return;
-    this._send({ type: 'cash_delta', delta: d, reason: String(reason || '').slice(0, 48) });
+    const r = String(reason || '').slice(0, 48);
+    // Negative deltas (buys/spends) flush pending payouts immediately first so ordering stays exact
+    if (d < 0) {
+      this._flushCashDeltas();
+      this._send({ type: 'cash_delta', delta: d, reason: r });
+      return;
+    }
+    this._pendingCashDelta = Math.round((this._pendingCashDelta + d) * 100) / 100;
+    if (!this._pendingCashReason) this._pendingCashReason = r;
+    else if (this._pendingCashReason !== r) this._pendingCashReason = 'batched_earn';
+    if (!this._cashFlushTimer) {
+      this._cashFlushTimer = setTimeout(() => this._flushCashDeltas(), 1200);
+    }
+  }
+
+  _flushCashDeltas() {
+    if (this._cashFlushTimer) {
+      clearTimeout(this._cashFlushTimer);
+      this._cashFlushTimer = null;
+    }
+    const total = Math.round((this._pendingCashDelta || 0) * 100) / 100;
+    const reason = this._pendingCashReason || 'batched_earn';
+    this._pendingCashDelta = 0;
+    this._pendingCashReason = '';
+    if (total !== 0 && this.status === 'online') {
+      this._send({ type: 'cash_delta', delta: total, reason });
+    }
   }
 
   notifyVaultDelta(resId, delta) {
     if (this._applyingShared || !resId) return;
     const d = Math.trunc(Number(delta) || 0);
     if (!Number.isFinite(d) || d === 0) return;
-    this._send({ type: 'vault_delta', resId: String(resId).slice(0, 40), delta: d });
+    const key = String(resId).slice(0, 40);
+    this._pendingVaultDeltas[key] = (this._pendingVaultDeltas[key] || 0) + d;
+    if (!this._vaultFlushTimer) {
+      this._vaultFlushTimer = setTimeout(() => this._flushVaultDeltas(), 1200);
+    }
+  }
+
+  _flushVaultDeltas() {
+    if (this._vaultFlushTimer) {
+      clearTimeout(this._vaultFlushTimer);
+      this._vaultFlushTimer = null;
+    }
+    const batch = this._pendingVaultDeltas;
+    this._pendingVaultDeltas = {};
+    if (this.status !== 'online') return;
+    for (const [resId, delta] of Object.entries(batch)) {
+      const d = Math.trunc(delta);
+      if (d !== 0) {
+        this._send({ type: 'vault_delta', resId, delta: d });
+      }
+    }
+  }
+
+  _flushAllPending() {
+    this._flushCashDeltas();
+    this._flushVaultDeltas();
+    if (this._goalFlushTimer) {
+      clearTimeout(this._goalFlushTimer);
+      this._goalFlushTimer = null;
+    }
+    if (this._pendingGoalDeltas && Object.keys(this._pendingGoalDeltas).length > 0) {
+      this._flushGoalDeltas();
+    }
   }
 
   notifyVaultReplace(vault) {
     if (this._applyingShared || !vault || typeof vault !== 'object') return;
+    // Clear/flush stale incremental deltas before sending authoritative full vault snapshot
+    if (this._vaultFlushTimer) {
+      clearTimeout(this._vaultFlushTimer);
+      this._vaultFlushTimer = null;
+    }
+    this._pendingVaultDeltas = {};
     const clean = {};
     for (const [k, v] of Object.entries(vault)) {
       const n = Math.floor(Number(v) || 0);

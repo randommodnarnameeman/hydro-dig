@@ -107,6 +107,10 @@ export class GameUI {
       optMusicVal: document.getElementById('opt-music-val'),
       optSens: document.getElementById('opt-sens'),
       optSensVal: document.getElementById('opt-sens-val'),
+      optGfx: document.getElementById('opt-gfx'),
+      optGfxFps: document.getElementById('opt-gfx-fps'),
+      optGfxActive: document.getElementById('opt-gfx-active'),
+      menuModal: document.getElementById('menu-modal'),
       btnMinimap: document.getElementById('btn-minimap'),
       btnPing: document.getElementById('btn-ping'),
       btnVehicle: document.getElementById('btn-vehicle'),
@@ -329,6 +333,41 @@ export class GameUI {
         if (this.els.optSensVal) this.els.optSensVal.textContent = `${s.toFixed(1)}×`;
       });
     }
+
+    if (this.els.optGfx) {
+      this.els.optGfx.value = game.gfxMode || 'auto';
+      this.syncGfxUI(game);
+      this.els.optGfx.addEventListener('change', (e) => {
+        const mode = String(e.target.value || 'auto');
+        game.applyGraphicsQuality?.(mode, { persist: true, silent: false });
+        this.syncGfxUI(game);
+      });
+    }
+  }
+
+  _setText(el, val) {
+    if (!el) return;
+    const str = String(val);
+    if (el.textContent !== str) el.textContent = str;
+  }
+
+  _setAttr(el, name, val) {
+    if (!el) return;
+    const str = String(val);
+    if (el.getAttribute(name) !== str) el.setAttribute(name, str);
+  }
+
+  syncGfxUI(game) {
+    if (!game) return;
+    if (this.els.optGfx && this.els.optGfx.value !== game.gfxMode) {
+      this.els.optGfx.value = game.gfxMode;
+    }
+    const fps = Math.round(game.fps || 0);
+    this._setText(this.els.optGfxFps, fps > 0 ? `${fps} FPS` : '-- FPS');
+    const tierLabel = game.gfx?.label || game.gfxTier || 'Balanced';
+    const modeNote = game.gfxMode === 'auto' ? `Active: ${tierLabel} (Auto)` : `Active: ${tierLabel}`;
+    const bloomNote = game._useComposer ? ' • Bloom ON' : ' • Direct GPU';
+    this._setText(this.els.optGfxActive, `${modeNote}${bloomNote}`);
   }
 
   toggleCompactHUD() {
@@ -357,6 +396,7 @@ export class GameUI {
     if (id === 'shop-modal') this.renderShop();
     if (id === 'sites-modal') this.renderSites();
     if (id === 'vault-modal') this.renderVault();
+    if (id === 'menu-modal') this.syncGfxUI(this.game);
     this._updateModalFlag();
 
     const focusTarget =
@@ -498,28 +538,37 @@ export class GameUI {
 
   syncHUDLight(game) {
     const cash = game.state.cash;
-    this.els.cash.textContent = formatMoney(cash);
-    this.els.shopCash.textContent = formatMoney(cash);
-    if (this.els.sitesCash) this.els.sitesCash.textContent = formatMoney(cash);
+    const cashStr = formatMoney(cash);
+    this._setText(this.els.cash, cashStr);
+    this._setText(this.els.shopCash, cashStr);
+    this._setText(this.els.sitesCash, cashStr);
     if (this.els.siteBtnLabel) {
       const cs = game.getCurrentSite ? game.getCurrentSite() : null;
-      this.els.siteBtnLabel.textContent = cs ? `${cs.short} · ${cs.mult}×` : 'Sites';
+      this._setText(this.els.siteBtnLabel, cs ? `${cs.short} · ${cs.mult}×` : 'Sites');
     }
     if (this.els.shopAffordBadge) {
-      let affordable = 0;
-      for (const item of SHOP_ITEMS) {
-        if (item.category === 'tools') {
-          if ((game.state.ownedTools[item.toolGroup] || 0) < item.toolLevel && cash >= item.price) affordable++;
-        } else if (item.placeable) {
-          if (cash >= item.price) affordable++;
-        } else {
-          const curLvl = game.state.upgrades[item.id] || 0;
-          const siteLocked = Boolean(item.requiresSite && !(game.state.unlockedSites || ['riverbank']).includes(item.requiresSite));
-          if (!siteLocked && curLvl < item.maxLevel && cash >= getItemPrice(item, curLvl)) affordable++;
+      const cashFloor = Math.floor(cash);
+      const upgCount = game.state.stats?.upgradesBought || 0;
+      const sitesLen = (game.state.unlockedSites || ['riverbank']).length;
+      const badgeKey = `${cashFloor}|${upgCount}|${sitesLen}`;
+      if (this._lastAffordKey !== badgeKey) {
+        this._lastAffordKey = badgeKey;
+        let affordable = 0;
+        for (const item of SHOP_ITEMS) {
+          if (item.category === 'tools') {
+            if ((game.state.ownedTools[item.toolGroup] || 0) < item.toolLevel && cash >= item.price) affordable++;
+          } else if (item.placeable) {
+            if (cash >= item.price) affordable++;
+          } else {
+            const curLvl = game.state.upgrades[item.id] || 0;
+            const siteLocked = Boolean(item.requiresSite && !(game.state.unlockedSites || ['riverbank']).includes(item.requiresSite));
+            if (!siteLocked && curLvl < item.maxLevel && cash >= getItemPrice(item, curLvl)) affordable++;
+          }
         }
+        const badgeText = affordable > 9 ? '9+' : String(affordable);
+        this._setText(this.els.shopAffordBadge, badgeText);
+        this.els.shopAffordBadge.classList.toggle('hidden', affordable <= 0);
       }
-      this.els.shopAffordBadge.textContent = affordable > 9 ? '9+' : String(affordable);
-      this.els.shopAffordBadge.classList.toggle('hidden', affordable <= 0);
     }
     // First-steps onboarding checklist
     if (this.els.firstSteps) {
@@ -536,16 +585,16 @@ export class GameUI {
           const done = Boolean(map[row.dataset.step]);
           row.classList.toggle('done', done);
           const chk = row.querySelector('.step-check');
-          if (chk) chk.textContent = done ? '✓' : '○';
+          this._setText(chk, done ? '✓' : '○');
         });
       }
     }
-    this.els.pressure.textContent = `${game.maxPressure} PSI`;
-    this.els.machines.textContent = String(game.machines.size);
-    this.els.networth.textContent = formatMoney(game.getNetWorth());
+    this._setText(this.els.pressure, `${game.maxPressure} PSI`);
+    this._setText(this.els.machines, String(game.machines.size));
+    this._setText(this.els.networth, formatMoney(game.getNetWorth()));
 
     this.els.btnMagnet.classList.toggle('active-toggle', !!game.magnetEnabled);
-    this.els.btnMagnet.setAttribute('aria-pressed', String(!!game.magnetEnabled));
+    this._setAttr(this.els.btnMagnet, 'aria-pressed', !!game.magnetEnabled);
 
     // Contract card
     const cIdx = game.state.contractIndex;
@@ -555,25 +604,24 @@ export class GameUI {
       const target = Math.max(1, Number(c.target) || 1);
       const cur = Math.max(0, Math.min(target, game.state.stats[c.metric] || 0));
       pct = Math.max(0, Math.min(100, Math.round((cur / target) * 100)));
-      this.els.contractTitle.textContent = c.title;
-      this.els.contractReward.textContent = `+${formatMoney(c.reward)}`;
-      this.els.contractFill.style.width = `${pct}%`;
-      this.els.contractProgress.textContent = `${Math.floor(cur)} / ${c.target} ${c.label}`;
+      this._setText(this.els.contractTitle, c.title);
+      this._setText(this.els.contractReward, `+${formatMoney(c.reward)}`);
+      const wStr = `${pct}%`;
+      if (this.els.contractFill.style.width !== wStr) this.els.contractFill.style.width = wStr;
+      this._setText(this.els.contractProgress, `${Math.floor(cur)} / ${c.target} ${c.label}`);
     } else {
-      this.els.contractTitle.textContent = 'All Contracts Complete!';
-      this.els.contractReward.textContent = 'MASTER';
-      this.els.contractFill.style.width = '100%';
-      this.els.contractProgress.textContent = 'Build your mega-rig!';
+      this._setText(this.els.contractTitle, 'All Contracts Complete!');
+      this._setText(this.els.contractReward, 'MASTER');
+      if (this.els.contractFill.style.width !== '100%') this.els.contractFill.style.width = '100%';
+      this._setText(this.els.contractProgress, 'Build your mega-rig!');
     }
-    if (this.els.contractBar) {
-      this.els.contractBar.setAttribute('aria-valuenow', String(pct));
-    }
+    this._setAttr(this.els.contractBar, 'aria-valuenow', pct);
 
     // Status pills
     const panCap = game._getPanCapacity();
     if (game.panDirt.length > 0) {
       this.els.panStatus.classList.remove('hidden');
-      this.els.panText.textContent = `Pan: ${game.panDirt.length} / ${panCap} Dirt`;
+      this._setText(this.els.panText, `Pan: ${game.panDirt.length} / ${panCap} Dirt`);
     } else {
       this.els.panStatus.classList.add('hidden');
     }
@@ -582,7 +630,7 @@ export class GameUI {
     if (slot?.id === 'bucket') {
       this.els.bucketStatus.classList.remove('hidden');
       const inf = (game.state.ownedTools.bucket || 1) >= 2;
-      this.els.bucketText.textContent = inf ? 'Aqua Flask: ∞ Water' : `Bucket: ${game.bucketWater}%`;
+      this._setText(this.els.bucketText, inf ? 'Aqua Flask: ∞ Water' : `Bucket: ${game.bucketWater}%`);
     } else {
       this.els.bucketStatus.classList.add('hidden');
     }
@@ -590,14 +638,14 @@ export class GameUI {
     if (game.heldItem) {
       this.els.carryStatus.classList.remove('hidden');
       const def = RESOURCES[game.heldItem.resId];
-      this.els.carryText.textContent = `Holding: ${def?.name || game.heldItem.resId}`;
+      this._setText(this.els.carryText, `Holding: ${def?.name || game.heldItem.resId}`);
     } else {
       this.els.carryStatus.classList.add('hidden');
     }
 
     if (slot?.kind === 'machine') {
       this.els.buildStatus.classList.remove('hidden');
-      this.els.buildText.textContent = `Placing: ${game._machineName(slot.id)} • R Rotate • X Pick Up`;
+      this._setText(this.els.buildText, `Placing: ${game._machineName(slot.id)} • R Rotate • X Pick Up`);
     } else {
       this.els.buildStatus.classList.add('hidden');
     }
@@ -612,9 +660,13 @@ export class GameUI {
     }
     if (vCount > 0) {
       this.els.vaultCountStatus.classList.remove('hidden');
-      this.els.vaultCountText.textContent = `Vault: ${vCount} item${vCount === 1 ? '' : 's'} (${formatMoney(vVal)})`;
+      this._setText(this.els.vaultCountText, `Vault: ${vCount} item${vCount === 1 ? '' : 's'} (${formatMoney(vVal)})`);
     } else {
       this.els.vaultCountStatus.classList.add('hidden');
+    }
+
+    if (this.els.menuModal && !this.els.menuModal.classList.contains('hidden')) {
+      this.syncGfxUI(game);
     }
 
     // Keep open modals live-synced without DOM thrashing

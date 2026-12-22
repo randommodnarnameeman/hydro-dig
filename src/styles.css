@@ -2004,6 +2004,44 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+.gfx-row {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gfx-select {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 214, 245, 0.35);
+  background: rgba(15, 23, 35, 0.94);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gfx-fps-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 214, 245, 0.14);
+  border: 1px solid rgba(56, 214, 245, 0.35);
+  color: var(--aqua);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.gfx-active-hint {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
 .toast {
   position: relative;
   overflow: hidden;
