@@ -4068,14 +4068,47 @@ export class HydroDigGame {
   _mineWithPickaxe(key, point) {
     const cell = this.cells.get(key);
     if (!cell) return;
+    const site = this.getCurrentSite();
+    const maxDepth = this.getMaxDigDepth(site);
     const pickLvl = this.state.ownedTools.pickaxe || 1;
+    const upgShovel = this.state.upgrades.upg_shovel || 0;
+    const strataHP = Math.max(1, site.hardness || 1);
+    const pickDmg = Math.max(1, pickLvl + upgShovel + (cell.veinMesh ? 1 : 0));
+
     this.sound.playPickaxe();
-    this._spawnParticles(point, 0x94a3b8, 10, 4.0);
+    this._spawnParticles(point, 0x94a3b8, 12, 4.2);
 
     const bonus = cell.veinMesh ? 2 : 1;
-    if (cell.veinMesh && Math.random() < 0.45) {
+    let crackedVein = false;
+    if (cell.veinMesh && Math.random() < 0.55) {
       this.veinGroup.remove(cell.veinMesh);
       cell.veinMesh = null;
+      crackedVein = true;
+    }
+
+    // Actually break & lower hard strata blocks with the Pickaxe (syncing MP & UI!)
+    let brokeLayer = false;
+    if (cell.depth < maxDepth) {
+      cell.hp = (cell.hp || 0) + pickDmg;
+      if (cell.hp >= strataHP) {
+        cell.hp = 0;
+        cell.depth += 1;
+        brokeLayer = true;
+        this.mp?.notifyDig(site.id, key, cell.depth);
+        const topY = -cell.depth * 0.75;
+        cell.mesh.position.y = topY - 3.5;
+        cell.mesh.material = this._layerMat(cell.depth);
+        if (cell.veinMesh) cell.veinMesh.position.y = topY + 0.05;
+        const m = this.machines.get(key);
+        if (m && !m.type.startsWith('intake_')) {
+          m.y = topY;
+          m.group.position.y = topY;
+          this._recomputeWaterNetwork();
+        }
+        this.markShadowDirty();
+      } else if (strataHP >= 2) {
+        this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.55, 0)), `STRATA ${cell.hp}/${strataHP}`, '#fbbf24');
+      }
     }
 
     const critChance = (this.state.upgrades.upg_pickaxe_crit || 0) * 0.16;
@@ -4089,15 +4122,18 @@ export class HydroDigGame {
     for (let i = 0; i < yields; i++) {
       const depthRoll = Math.min(12, cell.depth + pickLvl);
       const res = this._rollResource(depthRoll, 1.25 + pickLvl * 0.12);
-      this._spawnItem(res, point.x, point.y + 0.65, point.z);
+      if (!res || !RESOURCES[res]) continue;
+      this._spawnItem(res, point.x + (Math.random() - 0.5) * 0.35, point.y + 0.65, point.z + (Math.random() - 0.5) * 0.35);
       if (RESOURCES[res].kind === 'gem') {
         this._trackMetric('gemsFound', 1);
         this.sound.playGem();
       }
     }
     this._trackMetric('dirtDug', 1);
-    this._trackSiteStat(this.state.currentSite, 'dug', 1);
-    this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.9, 0)), isCrit ? 'CRIT JACKPOT!' : bonus > 1 ? 'VEIN CRACKED!' : 'ORE!', isCrit ? '#f472b6' : '#ffe07d');
+    this._trackSiteStat(site.id, 'dug', 1);
+    const label = isCrit ? 'CRIT JACKPOT!' : (crackedVein || bonus > 1) ? 'VEIN CRACKED!' : brokeLayer ? 'STRATA BROKEN!' : 'ORE!';
+    this._spawnPopup(point.clone().add(new THREE.Vector3(0, 0.9, 0)), label, isCrit ? '#f472b6' : brokeLayer ? '#34d399' : '#ffe07d');
+    this.ui.syncAll(this);
   }
 
   _getPanCapacity() {
@@ -5657,8 +5693,8 @@ export class HydroDigGame {
           prompt = `${this._machineName(m.type)}${psiStr}${hpStr}  [X Pick Up]`;
         }
       } else if (hit?.object?.userData?.isVein) {
-        prompt = 'Ore Vein — Use Pickaxe [3] to Crack!';
-      } else if (hit?.object?.userData?.isTerrain && slot?.id === 'shovel') {
+        prompt = slot?.id === 'pickaxe' ? '[Click] Crack Ore Vein!' : 'Ore Vein — Use Pickaxe [3] to Crack!';
+      } else if (hit?.object?.userData?.isTerrain && (slot?.id === 'shovel' || slot?.id === 'pickaxe')) {
         const c = this.cells.get(hit.object.userData.key);
         if (c) {
           const tierName =
@@ -5667,7 +5703,8 @@ export class HydroDigGame {
             c.depth >= 5 ? 'Core Mythril' :
             c.depth >= 3 ? 'Deep Slate' :
             c.depth >= 1 ? 'Rocky Clay' : 'Topsoil';
-          prompt = `Dig ${tierName} (Depth ${c.depth}/${this.getMaxDigDepth()})`;
+          const verb = slot.id === 'pickaxe' ? 'Mine' : 'Dig';
+          prompt = `${verb} ${tierName} (Depth ${c.depth}/${this.getMaxDigDepth()})`;
         }
       }
     }
